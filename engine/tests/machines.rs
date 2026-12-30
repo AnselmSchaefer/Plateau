@@ -605,6 +605,17 @@ fn a_copter_caught_by_one_arm_tips_off_the_wall() {
     }
 }
 
+/// The hand test, G83: the copter hung at the wall's top for good, by three points of one rotor's rim.
+#[test]
+fn a_copter_caught_by_a_rotors_rim_slips_off_the_wall() {
+    let at = open(WorldSave::load(&kept("copter-by-its-rim.plateau")).unwrap()).find(11).unwrap().pos;
+    for axes in [None, Some([0.0; 3]), Some([-1.0, 0.0, 0.0])] {
+        let (world, went) = worked_from("copter-by-its-rim.plateau", 11, axes, 480);
+        let end = went.last().unwrap().0;
+        assert!(end[1] < at[1] - 1.5, "{axes:?}: from {at:?} to {end:?} in eight seconds, {:?}", world.vehicle(11));
+    }
+}
+
 /// I2. Open one tick before the trunk grows. The tiny steps out after
 /// the first attempt, leaving the same sapling to grow on the retry. A
 /// rope hooked over the deck and a house on it rise with the deck.

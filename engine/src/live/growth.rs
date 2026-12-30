@@ -110,35 +110,37 @@ impl World {
     /// alone, or tied to it by a kind that moves with it) make one assembly.
     /// Mere contact never consents to moving a placement, and growth moves
     /// only what its own owner owns. Every physical relation of the host and
-    /// of each member must stay within what moves, or the step waits.
+    /// of each member must stay within what moves, or the step waits: why, in words for
+    /// whoever plays, by the names of things (hand test, G95).
     fn assemblies(&self, id: u32) -> Result<Vec<Assembly>> {
         let host = Node::Element(id);
         let edges = self.graph.touching(&host);
         let ties: Vec<&Relation> = edges.iter().filter(|r| matches!(r.kind, Kind::Declared(_))).collect();
         let owner = self.owner_of(id);
+        let name = |id: u32| self.element_name(id);
         let mut out = Vec::new();
         let mut moving = BTreeSet::new();
         for tie in &ties {
-            let Node::Element(child) = tie.from else { bail!("missing rider") };
+            let Node::Element(child) = tie.from else { bail!("{} is tied to it", self.called(&tie.from)) };
             if child == id || tie.to != host {
-                bail!("unsupported attachment");
+                bail!("it is tied to {}", self.called(&tie.to));
             }
             let rider = self.find(child).ok_or_else(|| format_err!("missing rider"))?;
             let el = self.catalog.get(&rider.module).ok_or_else(|| format_err!("missing definition"))?;
             let d = self.graph.declaration(tie.kind).ok_or_else(|| format_err!("missing declaration"))?;
             let data = tie.data.declared();
-            let &[value] = data.values() else { bail!("missing anchor ID") };
+            let &[value] = data.values() else { bail!("{} is tied to it, not mounted on it", name(child)) };
             let key = value as u16;
             if !el.kinds.contains(d) || !d.mounts_at_anchor() || data.from_at.is_some() || data.to_at.is_some()
                 || key == 0 || value != key as f32 || !self.graph.contains(&Relation::rests_on(child, host.clone()))
             {
-                bail!("unsupported or protected rider");
+                bail!("{} is tied to it, not mounted on it", name(child));
             }
             let mut members = vec![child];
             members.extend(self.riders_of(Node::Element(child)).into_iter().map(|(m, _)| m));
             for &m in &members {
                 if m == id || !moving.insert(m) {
-                    bail!("an attachment rides two anchors");
+                    bail!("{} is mounted at two places of it", name(m));
                 }
             }
             out.push(Assembly { key, members });
@@ -153,29 +155,46 @@ impl World {
             }
             _ => false,
         };
-        if !edges.iter().all(inside) {
-            bail!("unsupported attachment");
+        if let Some(r) = edges.iter().find(|r| !inside(r)) {
+            let onto = r.to == host;
+            let other = self.called(if onto { &r.from } else { &r.to });
+            match (r.kind, onto) {
+                (Kind::RestsOn, true) => bail!("{other} lies on it"),
+                (Kind::RestsOn, false) => bail!("it leans on {other}"),
+                (_, true) => bail!("{other} is fixed to it"),
+                (_, false) => bail!("it is fixed to {other}"),
+            }
         }
         for &m in &moving {
             let pl = self.find(m).ok_or_else(|| format_err!("missing rider"))?;
             if !self.graph.touching(&Node::Element(m)).iter().all(inside) {
-                bail!("an attachment is joined to something that stays");
+                bail!("{} on it is held by something else as well", name(m));
             }
             if self.owner_of(m) != owner {
-                bail!("growth would move another owner's placement");
+                bail!("{} on it is another's", name(m));
             }
             // A cut makes new pieces, and which keeps the tie is I3's to say.
             if !pl.clips.is_empty() {
-                bail!("a cut rider waits");
+                bail!("{} on it was cut", name(m));
             }
             if self.footing(m) != Some(Footing::Loose) || pl.locked || self.life(m).is_some()
                 || self.runtime.parts_of(m).is_some() || self.runtime.affordances_of(m).is_none_or(|a| !a.only_climbs())
                 || self.runtime.local_scene_of(m).is_none_or(|s| !s.lights.is_empty() || s.instances.iter().any(|i| i.id != 0))
             {
-                bail!("unsupported or protected rider");
+                bail!("{} on it cannot be lifted", name(m));
             }
         }
         Ok(out)
+    }
+
+    /// `node` as whoever plays knows it.
+    fn called(&self, node: &Node) -> String {
+        match node {
+            Node::Element(id) => self.element_name(*id),
+            Node::Player(who) => who.clone(),
+            Node::Terrain => "the ground".into(),
+            _ => "something".into(),
+        }
     }
 
     /// Growth is clock work and is never undone. What history would put
@@ -298,7 +317,7 @@ impl World {
             }
             let touched = self.contacts_at(m, rider.transform());
             if let Some(s) = supports.into_iter().find(|&s| !touched.contains(&Node::Element(s))) {
-                bail!("rider {m} no longer touches {s}");
+                bail!("{} no longer lies on {}", self.element_name(m), self.element_name(s));
             }
         }
         Ok(())
@@ -313,11 +332,11 @@ impl World {
     }
 
     fn growth_rights(&self, pl: &PlacedElement, (lo, hi): Box3) -> Result<()> {
-        let owner = self.owner_of(pl.id).ok_or_else(|| format_err!("growth needs an owner"))?;
+        let owner = self.owner_of(pl.id).ok_or_else(|| format_err!("it is nobody's"))?;
         let action = crate::rules::Action::GrowElement { lo, hi, player_size: pl.stamp_size };
         self.check_rule(owner, &action).map_err(|d| format_err!("{}", d.reason))?;
         if self.counts_material_in(self.mode_at(owner, lo, hi)) || self.staked_off(owner, &(lo, hi)).is_some() {
-            bail!("growth forbidden here");
+            bail!("nothing may grow here");
         }
         Ok(())
     }
@@ -329,9 +348,13 @@ impl World {
     fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids, reached: &[Box3]) -> Result<Vec<(u32, [f32; 3], Box3)>> {
         let child = lift.members[0];
         let seat = self.find(child).expect("checked rider").pos;
-        let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("an edit reaches anchor {}", lift.key))?;
+        let name = |id: u32| self.element_name(id);
+        let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("it was dug into where {} is mounted", name(child)))?;
+        if !self.find(host).is_some_and(|pl| pl.clips.is_empty()) {
+            bail!("it was cut, and {} is mounted on it", name(child));
+        }
         if self.body_anchors(host)?.get(&lift.key) != Some(&seat) || !self.seated(child, seat)? {
-            bail!("rider is not seated at the anchor");
+            bail!("{} does not sit where it is mounted", name(child));
         }
         let delta = [0, 1, 2].map(|i| at[i] - seat[i]);
         let mut plan = Vec::new();
@@ -339,7 +362,7 @@ impl World {
             let pl = self.find(m).expect("checked member");
             let p = self.physics_of(m).ok_or_else(|| format_err!("missing rider physics"))?;
             if !(0.0..=4.0).contains(&p.world_span) {
-                bail!("rider too large");
+                bail!("{} on it is too large to be lifted", name(m));
             }
             let from = pl.transform();
             let mut to = from;
@@ -357,19 +380,19 @@ impl World {
             // stays where it was dug: one shaping it would be left behind, and
             // one where it goes would cut it there.
             if self.terrain_carves_reach(pl, sweep) {
-                bail!("a terrain carve reaches a carved rider");
+                bail!("the ground was dug into where {} on it is, or would go", name(m));
             }
             // What is dug out of or added to the wood is no longer what the anchor
             // stood on: a lift through it waits, rather than leave a rider on air.
             if reached.iter().any(|&b| penetrates(b, sweep)) {
-                bail!("an edit on the body reaches anchor {}'s way", lift.key);
+                bail!("it was dug into, or added to, where {} would be lifted", name(m));
             }
             if (m == child && (lo[1] != seat[1] || end.0[1] != at[1]))
                 || (0..3).any(|i| !sweep.0[i].is_finite() || !sweep.1[i].is_finite() || sweep.1[i] - sweep.0[i] > 4.0)
                 || solids.kept.iter().any(|b| penetrates(*b, sweep)) || solids.added.iter().any(|b| penetrates(*b, end))
                 || !self.route_points(sweep.0, sweep.1).is_empty()
             {
-                bail!("blocked anchor motion");
+                bail!("{} on it has no free way up", name(m));
             }
             if let Some(why) = self.in_way(host, moving, sweep, None) {
                 bail!("{why}");
@@ -390,10 +413,15 @@ impl World {
         if self.unsettled() {
             bail!("something is still falling or coming to rest");
         }
-        if self.footing(id) != Some(Footing::Rooted) || pl.locked
-            || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
+        if self.footing(id) != Some(Footing::Rooted) {
+            bail!("its roots are not in the ground");
+        }
+        if pl.locked {
+            bail!("it is locked");
+        }
+        if self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
         {
-            bail!("growth needs a rooted body");
+            bail!("it has parts or handles of its own");
         }
         let old_bounds = self.sdf_bounds_of(&pl);
         let lifts = self.assemblies(id)?;
@@ -432,7 +460,7 @@ impl World {
                 })
             });
             if !attached {
-                bail!("growth has no contact with the surviving fragment");
+                bail!("what is left of it would not hold the new wood");
             }
         }
         let sdf = Arc::new(MeshSdf::from_solid_scene(&clipped).ok_or_else(|| format_err!("growth needs a solid"))?);
@@ -448,7 +476,7 @@ impl World {
         if !physics.rooted || !physics.world_mass_kg.is_finite() || physics.world_span < 0.0
             || (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] < pl.pos[i] - 4.0 || hi[i] > pl.pos[i] + 4.0)
         {
-            bail!("growth outside the local trial volume");
+            bail!("it would reach too far from where it stands");
         }
         self.growth_rights(&pl, (lo, hi))?;
         if let Some(why) = self.solid_in_route(&pl, &sdf) {
@@ -466,7 +494,7 @@ impl World {
         // Each member was checked against what stays. Assemblies tied at
         // different anchors move differently: no two may meet on the way.
         if assemblies_cross(&movement.iter().map(|&(k, (_, _, sweep))| (k, sweep)).collect::<Vec<_>>()) {
-            bail!("blocked anchor motion");
+            bail!("what is mounted on it would meet on its way up");
         }
         let ways: Vec<Box3> = movement.iter().map(|&(_, (_, _, sweep))| sweep).collect();
         self.clear_ground(&pl, &moving, &wood, &ways)?;

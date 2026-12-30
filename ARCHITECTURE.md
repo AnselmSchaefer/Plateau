@@ -142,11 +142,12 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   Then every loose element that nothing bears, and every piece that may not stand, falls: straight
   down to the first thing beneath, then over the edge its centre of mass overhangs, turning until it
   meets something, against the terrain and every other element. A touch bears it only from below, on
-  a face no steeper than 60 degrees, and only if what it touches stands *without it*
-  (`borne_without`): two pieces holding each other up do not, nor does someone standing on it. Water
+  a face no steeper than 60 degrees that it would come into, let down, and only if what it touches stands *without it*
+  (`borne_without`): two pieces holding each other up do not, nor does someone standing on it. Wedged is only what is
+  held from two sides: what lies against one steep face goes off it. Two halves that stop each other as they tip give way, each as far as it needs. Water
   bears what is in it: all of it (it floats), or its share while the ground bears the rest
   (`live::afloat`). What would stop its fall but does not stand without it is taken along. What
-  rested on it is asked next, and what leaned on a thing as soon as it is picked up. A thing only
+  rested on it is asked next, and what leaned on a thing as soon as it is picked up. What is mounted on it stays so and goes along. A thing only
   *placed* stays as placed until something near it changes. The laws over it: `none_unsupported` and
   `nothing_falls_further` (`laws`), asked in `engine/tests/holds.rs` and `machines.rs`. At most `World::fall_limit` falls an action (`FALL_LIMIT`, 24); what is left falls
   with the next action. One element falls, or runs out of budget falling, at most `MOST_FALLS_OF_ONE`

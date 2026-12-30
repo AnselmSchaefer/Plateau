@@ -27,7 +27,10 @@
 //!    on, a few times. It meets the terrain and every other element (`obstacle_distances`), so a felled
 //!    tree lands on a bridge, not through it; but what would stop it and does not stand without it is
 //!    taken along (`World::falls_with`). What rested on it, or hung from it, is mended and asked again
-//!    in the next round.
+//!    in the next round; what is mounted on it goes with it, and stays so.
+//!
+//! Wedged is only what is held from two sides: what lies against one steep face goes off it, and falls. Two
+//! pieces that stop each other as they tip (the halves of a sawn bench) both give way, as far as they need.
 //!
 //! What only was placed is not asked until something near it changes: an element cannot say yet how it
 //! is fastened. Picked up, a thing is gone from what leaned on it at once; put back, it is asked only if
@@ -82,6 +85,15 @@ const MAX_TIP_STEP: f32 = 0.26;
 /// the way.
 const LOOK: f32 = 4.0;
 const LOOKS: usize = 3;
+/// And at most how many on a longer way along the ground.
+const MOST_LOOKS: usize = 12;
+const MOST_ON_THE_WAY: usize = SETTLE_BUDGET / 4;
+/// The most points asked how far a thing turns until it lies, before it makes room for that.
+const GIVES_BY: usize = 96;
+/// The most points asked which way what they touch faces.
+const MOST_FACES: usize = 48;
+/// How many of the points that stopped a slide going down are asked first a step on.
+const MOST_FIRST: usize = 8;
 /// The most a body slides off an edge it hangs over, a tenth of its size each time, in one fall.
 const MAX_SLIDES: usize = 6;
 /// The farthest a body drops at once.
@@ -125,10 +137,10 @@ pub struct Pending {
     /// settles further.
     #[serde(default)]
     pub fallen: BTreeMap<u32, u32>,
-    /// What has once given way backwards to what jammed it, since then: jammed there again, it takes that
-    /// along.
+    /// What has once given way backwards to what jammed it, since then, and to what: jammed there again, it
+    /// takes that along.
     #[serde(default)]
-    pub gave_way: BTreeSet<u32>,
+    pub gave_way: BTreeSet<(u32, u32)>,
 }
 
 impl Pending {
@@ -280,6 +292,27 @@ fn tipped(tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], angle: f32) -> P
     let q = [u[1] * s, 0.0, -u[0] * s, c];
     let r = quat_rotate(q, sub(tf.pos, pivot));
     PlacementTransform::with_rot([pivot[0] + r[0], pivot[1] + r[1], pivot[2] + r[2]], quat_normalize(quat_mul(q, tf.rot)), tf.scale)
+}
+
+/// The way (x, z) that leads away from all the faces that look out along `faces`, if they are all on one side:
+/// the middle of the ways they look, seen from above. Of those too steep to lie on. `None`: some look at others,
+/// or all look up or down.
+fn away_from(faces: &[[f32; 3]]) -> Option<[f32; 2]> {
+    // How far round the ways they look may reach: any further, and going on from the one is going into the other.
+    const ROUND: f32 = 0.92 * std::f32::consts::PI;
+    let mut ways: Vec<f32> = faces.iter().filter(|n| { let l = len(**n); l > 1e-9 && n[1] < LEVEL * l && (n[0] * n[0] + n[2] * n[2]).sqrt() > 0.1 * l }).map(|n| math::atan2(n[2], n[0])).collect();
+    ways.sort_by(f32::total_cmp);
+    let (first, last) = (*ways.first()?, *ways.last()?);
+    // The widest gap between two that follow each other round is what none of them looks towards.
+    let whole = 2.0 * std::f32::consts::PI;
+    let (mut gap, mut from) = (first + whole - last, first);
+    for w in ways.windows(2) {
+        if w[1] - w[0] > gap {
+            (gap, from) = (w[1] - w[0], w[1]);
+        }
+    }
+    let round = whole - gap;
+    (round <= ROUND).then(|| [math::cos(from + 0.5 * round), math::sin(from + 0.5 * round)])
 }
 
 /// For each short arc the distance from its chord is at most
@@ -446,7 +479,8 @@ impl World {
             }
             falling.elements.push(id);
             let on_it: BTreeSet<u32> = self.graph.into_node(&Node::Element(id)).filter(|r| self.graph.holds_up(r.kind)).filter_map(|r| r.from.element()).collect();
-            next.extend(on_it.into_iter().filter(|&d| self.footing(d) == Some(Footing::Loose) && !self.borne_without(&Node::Element(d), &falling.elements)));
+            let mounted = |d: u32| self.graph.out_of(&Node::Element(d)).any(|r| r.to == Node::Element(id) && self.graph.mounts(r.kind));
+            next.extend(on_it.into_iter().filter(|&d| self.footing(d) == Some(Footing::Loose) && (mounted(d) || !self.borne_without(&Node::Element(d), &falling.elements))));
         }
         falling.aboard = self
             .players
@@ -775,7 +809,7 @@ impl World {
             h.insert(Node::Terrain);
         }
         h.extend(self.graph.supports_of(id));
-        h.extend(self.graph.attached_of(id));
+        h.extend(self.graph.fastened_to(id));
         h.into_iter().collect()
     }
 
@@ -954,8 +988,9 @@ impl World {
             let (further, _) = self.obstacle_distances(falling, &on, size, 4.0 * stop);
             for (&i, d) in ask_field.iter().zip(further) {
                 // Just in it already (a sawn piece in its stump's cut, by the grain of the cells), it may
-                // still go out.
-                let leaves = field[i] <= 0.0 && field[i] > -stop && d > field[i];
+                // still go out; and further in, if it goes mostly outwards.
+                let least = if field[i] > -stop { 0.0 } else { 0.25 * (radii[i] + stop) };
+                let leaves = field[i] <= 0.0 && field[i] > -LOOK * stop && d > field[i] + least;
                 met[i] = d <= 0.0 && !leaves;
             }
         }
@@ -1328,61 +1363,70 @@ impl World {
         self.mesh_depths(falling, pts, far).into_iter().zip(best).map(|(m, d)| if m.is_finite() { m.least(d) } else { d }).collect()
     }
 
+    /// Which way the faces look out, not made a unit, of what is not `falling`, at each of `pts`, asked `eps` to
+    /// either side.
+    fn faces_out(&mut self, falling: &Falling, pts: &[[f32; 3]], eps: f32, stop: f32, size: f32) -> Vec<[f32; 3]> {
+        let probes: Vec<[f32; 3]> = pts
+            .iter()
+            .flat_map(|p| {
+                (0..6).map(|k| {
+                    let mut q = *p;
+                    q[k / 2] += if k % 2 == 0 { eps } else { -eps };
+                    q
+                })
+            })
+            .collect();
+        let d = self.signed_obstacle_distances(falling, &probes, size, 4.0 * eps + stop);
+        d.as_chunks::<6>().0.iter().map(|d| [d[0] - d[1], d[2] - d[3], d[4] - d[5]]).collect()
+    }
+
     /// When a loose body has nothing it can stand on (`stand.is_empty()`) yet cannot drop straight
     /// down (`drop_distance == 0`) because a point is snagged on a steep slanted face (e.g. a
     /// fallen trunk's cut lip overhanging a severed stump's rim), slides the body the minimum
     /// distance down and away along the slope's tangent until it clears the snag without entering
     /// any obstacle. Returns the world-space displacement, or `None` if it cannot move safely.
-    fn slide_off_snag(&mut self, falling: &Falling, pts: &[[f32; 3]], radii: &[f32], span: f32, size: f32) -> Option<[f32; 3]> {
+    /// `aside`: only straight away from all it touches, if that is all on one side of it.
+    fn slide_off_snag(&mut self, falling: &Falling, pts: &[[f32; 3]], radii: &[f32], aside: bool, span: f32, size: f32) -> Option<[f32; 3]> {
         let _span = tracing::info_span!("slide_off_snag").entered();
         let stop = (STOP * span).most(1e-4);
         let far = 4.0 * span + 8.0;
         let down = vec![[0.0, -1.0, 0.0]; pts.len()];
         let (field, meshes) = self.obstacle_distances(falling, pts, size, far);
-        let met = self.meets(falling, pts, radii, &down, &field, &meshes, stop, size);
+        let met = if aside { Vec::new() } else { self.meets(falling, pts, radii, &down, &field, &meshes, stop, size) };
         let snags: Vec<[f32; 3]> = met
             .iter()
             .enumerate()
             .filter(|&(_, &m)| m)
             .map(|(i, _)| [pts[i][0], pts[i][1] - radii[i] - 0.5 * stop, pts[i][2]])
             .collect();
-        if snags.is_empty() {
+        if snags.is_empty() && !aside {
             return None;
         }
         let eps = (0.5 * stop).most(2e-3);
-        let mut probes = Vec::with_capacity(snags.len() * 6);
-        for p in &snags {
-            probes.push([p[0] + eps, p[1], p[2]]);
-            probes.push([p[0] - eps, p[1], p[2]]);
-            probes.push([p[0], p[1] + eps, p[2]]);
-            probes.push([p[0], p[1] - eps, p[2]]);
-            probes.push([p[0], p[1], p[2] + eps]);
-            probes.push([p[0], p[1], p[2] - eps]);
-        }
-        let d = self.signed_obstacle_distances(falling, &probes, size, 4.0 * eps + stop);
-        let mut n = [0.0f32; 3];
-        for k in 0..snags.len() {
-            let b = k * 6;
-            n[0] += d[b] - d[b + 1];
-            n[1] += d[b + 2] - d[b + 3];
-            n[2] += d[b + 4] - d[b + 5];
-        }
+        let n = self.faces_out(falling, &snags, eps, stop, size).iter().fold([0.0f32; 3], |s, n| [0, 1, 2].map(|a| s[a] + n[a]));
         let nl = len(n);
-        if nl <= 1e-6 {
-            return None;
-        }
-        let n = n.map(|c| c / nl);
+        let mut ways = Vec::new();
         // Only slide off a steep side/slanted face, not a flat horizontal floor.
-        if n[0] * n[0] + n[2] * n[2] <= 1e-4 {
-            return None;
+        if nl > 1e-6 && !aside {
+            let n = n.map(|c| c / nl);
+            if n[0] * n[0] + n[2] * n[2] > 1e-4 {
+                // Downward tangent to `n` plus a small outward clearance so it separates cleanly from the snag;
+                // where that is closed to it (caught on a corner), level, straight off it.
+                ways.push([n[1] * n[0] + 0.2 * n[0], (n[1] * n[1] - 1.0 + 0.2 * n[1]).least(0.0), n[1] * n[2] + 0.2 * n[2]]);
+                ways.push([n[0], 0.0, n[2]]);
+            }
         }
-        // Downward tangent to `n` plus a small outward clearance so it separates cleanly from the snag;
-        // where that is closed to it (caught on a corner), level, straight off it.
-        let raw = [n[1] * n[0] + 0.2 * n[0], n[1] * n[1] - 1.0 + 0.2 * n[1], n[1] * n[2] + 0.2 * n[2]];
+        // Or away from all it touches, if all that is on one side of it: only from two sides is it held.
+        let close: Vec<usize> = (0..pts.len()).filter(|&i| field[i].least(meshes[i]) - radii[i] <= STAND_TOLERANCE * span).collect();
+        let step = close.len().div_ceil(MOST_FACES).max(1);
+        let close: Vec<[f32; 3]> = close.into_iter().step_by(step).map(|i| pts[i]).collect();
+        if self.settle_spent < SETTLE_BUDGET {
+            ways.extend(away_from(&self.faces_out(falling, &close, eps, stop, size)).map(|u| [u[0], 0.0, u[1]]));
+        }
         let step = (2.0 * stop).most(5e-3);
         let max_dist = (0.35 * span).most(4.0 * step);
         let steps = ((max_dist / step).ceil() as usize).clamp(1, 32);
-        for raw in [raw, [n[0], 0.0, n[2]]] {
+        for raw in ways {
             let rl = len(raw);
             if rl <= 1e-6 {
                 continue;
@@ -1393,26 +1437,38 @@ impl World {
             let mut free: Vec<f32> = (0..pts.len()).map(|i| field[i].least(meshes[i]) - radii[i]).collect();
             let mut moved = 0.0f32;
             // Those of the body `at` along the way, and as much lower, that meet something going on along `way`.
-            let mut meets = |world: &mut World, at: f32, lower: f32, way: [f32; 3]| {
-                let near: Vec<usize> = (0..pts.len()).filter(|&i| free[i] <= at + lower + 2.0 * stop).collect();
-                let q: Vec<[f32; 3]> = near.iter().map(|&i| [pts[i][0] + dir[0] * at, pts[i][1] + dir[1] * at - lower, pts[i][2] + dir[2] * at]).collect();
-                let qr: Vec<f32> = near.iter().map(|&i| radii[i]).collect();
-                if q.is_empty() {
-                    return false;
+            // `first`: of these alone, if they do; else of all, and `first` is then those that do.
+            let mut meets = |world: &mut World, at: f32, lower: f32, way: [f32; 3], first: &mut Vec<usize>| {
+                for again in [true, false] {
+                    let near: Vec<usize> = if again { std::mem::take(first) } else { (0..pts.len()).filter(|&i| free[i] <= at + lower + 2.0 * stop).collect() };
+                    if near.is_empty() {
+                        continue;
+                    }
+                    let q: Vec<[f32; 3]> = near.iter().map(|&i| [pts[i][0] + dir[0] * at, pts[i][1] + dir[1] * at - lower, pts[i][2] + dir[2] * at]).collect();
+                    let qr: Vec<f32> = near.iter().map(|&i| radii[i]).collect();
+                    let (f, m) = world.obstacle_distances(falling, &q, size, far);
+                    for (k, &i) in near.iter().enumerate() {
+                        free[i] = free[i].most(f[k].least(m[k]) - qr[k] - at - lower);
+                    }
+                    let met = world.meets(falling, &q, &qr, &vec![way; q.len()], &f, &m, stop, size);
+                    first.extend(near.into_iter().zip(met).filter(|&(_, m)| m).map(|(i, _)| i).take(MOST_FIRST));
+                    if !first.is_empty() {
+                        return true;
+                    }
                 }
-                let (f, m) = world.obstacle_distances(falling, &q, size, far);
-                for (k, &i) in near.iter().enumerate() {
-                    free[i] = free[i].most(f[k].least(m[k]) - qr[k] - at - lower);
-                }
-                world.meets(falling, &q, &qr, &vec![way; q.len()], &f, &m, stop, size).into_iter().any(|m| m)
+                false
             };
+            // What stopped it going down a step back mostly does so again.
+            let (mut on, mut under, mut deeper) = (Vec::new(), Vec::new(), Vec::new());
             for _ in 0..steps {
-                if meets(self, moved, 0.0, dir) {
+                // Out of budget, it has come so far, and goes on later.
+                if self.settle_spent >= SETTLE_BUDGET || meets(self, moved, 0.0, dir, &mut on) {
                     break;
                 }
                 moved += step;
-                // Down a steep face it slides on, until it can drop a good way.
-                if !meets(self, moved, 0.0, down[0]) && !meets(self, moved, LOOK * stop, down[0]) {
+                // Down a steep face it slides on, until it can drop a good way; and a good way itself, or it
+                // went down a long slope by millimetres, a settling for each.
+                if moved >= 4.0 * step && !meets(self, moved, 0.0, down[0], &mut under) && !meets(self, moved, LOOK * stop, down[0], &mut deeper) {
                     break;
                 }
             }
@@ -1426,7 +1482,7 @@ impl World {
     /// Lets the element `id` go from what it was fitted into, if it touches that nowhere any more (dug
     /// free all round, hand test, G40): it hangs there by nothing. Whether it did.
     fn comes_off(&mut self, id: u32) -> bool {
-        let hosts = self.graph.attached_of(id);
+        let hosts = self.graph.fastened_to(id);
         let (false, Some(pl), Some((local, radii))) = (hosts.is_empty(), self.find(id).cloned(), self.balls_of(id)) else { return false };
         let pts: Vec<[f32; 3]> = local.iter().map(|&p| pl.transform().local_to_world_point(p)).collect();
         let span = self.physics_of(id).map_or(0.0, |p| p.world_span);
@@ -1437,7 +1493,7 @@ impl World {
             if self.touches_anywhere(&host, &pts, near + ball, span.clamp(SMALLEST, LARGEST)) {
                 continue;
             }
-            let ties: Vec<Relation> = self.graph.out_of(&Node::Element(id)).filter(|r| r.to == host && matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
+            let ties: Vec<Relation> = self.graph.out_of(&Node::Element(id)).filter(|r| r.to == host && (matches!(r.kind, Kind::AttachedTo | Kind::Fills) || self.graph.mounts(r.kind))).collect();
             for tie in ties {
                 self.unrelate(&tie);
                 off = true;
@@ -1522,16 +1578,17 @@ impl World {
     }
 
     /// The element `id` (its points `local`, in its frame) at `tf`, tipped about `pivot` the way `u`
-    /// (x, z) until a point going down meets something, or by `most`: where it ends, and how far
-    /// it turned.
+    /// (x, z) until a point going down meets something, or by `most`: where it ends, how far it turned,
+    /// how far along `u` from `pivot` the farthest of what it met is, and which of its points did.
     #[allow(clippy::too_many_arguments)]
-    fn tip(&mut self, falling: &Falling, local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], most: f32, span: f32, size: f32) -> (PlacementTransform, f32) {
+    fn tip(&mut self, falling: &Falling, local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], most: f32, span: f32, size: f32) -> (PlacementTransform, f32, f32, Vec<usize>) {
         let _span = tracing::info_span!("tip").entered();
         let k = [u[1], 0.0, -u[0]];
         let stop = (STOP * span).most(1e-4);
         let near = 0.05 * span;
         let at = |angle| tipped(tf, pivot, u, angle);
-        let (mut angle, mut prev) = (0.0f32, 0.0f32);
+        let (mut angle, mut prev, mut reach) = (0.0f32, 0.0f32, f32::NEG_INFINITY);
+        let mut stopped = Vec::new();
         for _ in 0..256 {
             // Out of budget, it stops where it has safely turned to, and turns on later.
             if self.settle_spent >= SETTLE_BUDGET {
@@ -1569,6 +1626,9 @@ impl World {
                 let d = afield[k].least(ameshes[k]) - aradii[k];
                 if hits[k] {
                     met = true;
+                    stopped.push(ask[k]);
+                    let r = sub(apts[k], pivot);
+                    reach = reach.most(r[0] * u[0] + r[2] * u[1]);
                     pressed |= d < -stop;
                 } else if 0.9 * d < LOOK * stop {
                     slow.push((k, d));
@@ -1598,53 +1658,149 @@ impl World {
             prev = angle;
             angle = (angle + step.most(MIN_TIP_STEP)).least(most);
         }
-        (at(angle), angle)
+        (at(angle), angle, reach, stopped)
     }
 
-    /// How far the body `pts` (balls `radii`) slides the way `u` (x, z) off an edge it overhangs: a
-    /// tenth of its size, if no point of it enters anything on the way.
-    fn slid(&mut self, falling: &Falling, pts: &[[f32; 3]], radii: &[f32], u: [f32; 2], span: f32, size: f32) -> Option<[f32; 2]> {
+    /// Whether the body `pts` (balls `radii`) slides the way `u` (x, z), a tenth of its size, off an edge it
+    /// overhangs: no point of it enters anything on the way.
+    fn slid(&mut self, falling: &Falling, pts: &[[f32; 3]], radii: &[f32], u: [f32; 2], span: f32, size: f32) -> Option<[f32; 3]> {
+        let step = 0.1 * span;
+        (self.free_along(falling, pts, radii, [u[0], 0.0, u[1]], step, span, size) >= step).then_some([u[0] * step, 0.0, u[1] * step])
+    }
+
+    /// How far of `most` the body `pts` (balls `radii`) goes along `way` before a point of it goes further
+    /// into anything than it is.
+    #[allow(clippy::too_many_arguments)]
+    fn free_along(&mut self, falling: &Falling, pts: &[[f32; 3]], radii: &[f32], way: [f32; 3], most: f32, span: f32, size: f32) -> f32 {
         let _span = tracing::info_span!("slid").entered();
         let stop = (STOP * span).most(1e-4);
-        let step = 0.1 * span;
-        let now = self.signed_obstacle_distances(falling, pts, size, step + 4.0 * stop);
+        let now = self.signed_obstacle_distances(falling, pts, size, most + 4.0 * stop);
         // Only what something is near enough to can meet it.
-        let near: Vec<usize> = (0..pts.len()).filter(|&i| now[i] - radii[i] <= step).collect();
-        for k in 1..=LOOKS {
+        let near: Vec<usize> = (0..pts.len()).filter(|&i| now[i] - radii[i] <= most).collect();
+        let looks = ((most * (LOOKS * 10) as f32 / span).ceil() as usize).clamp(LOOKS, MOST_LOOKS);
+        // On a long way fewer of its points: asked of all, it took the whole budget, and began again for ever.
+        let fewer = (near.len() * looks).div_ceil(MOST_ON_THE_WAY).max(1);
+        let near: Vec<usize> = near.into_iter().step_by(fewer).collect();
+        for k in 1..=looks {
             // Out of budget, it is not known to.
             if self.settle_spent >= SETTLE_BUDGET {
-                return None;
+                return 0.0;
             }
-            let along = step * k as f32 / LOOKS as f32;
-            let moved: Vec<[f32; 3]> = near.iter().map(|&i| [pts[i][0] + u[0] * along, pts[i][1], pts[i][2] + u[1] * along]).collect();
-            // No point goes further into anything than it is.
+            let along = most * k as f32 / looks as f32;
+            let moved: Vec<[f32; 3]> = near.iter().map(|&i| [0, 1, 2].map(|a| pts[i][a] + way[a] * along)).collect();
             let field = self.signed_obstacle_distances(falling, &moved, size, 4.0 * stop);
             if near.iter().zip(field).any(|(&i, d)| d - radii[i] < -stop && d < now[i] - 0.5 * stop) {
-                return None;
+                return most * (k - 1) as f32 / looks as f32;
             }
         }
-        Some([u[0] * step, u[1] * step])
+        most
     }
 
-    /// The loose elements round the element `id` that do not stand without it, if only they stop it as it
-    /// starts to tip.
+    /// What stops the element `id`, by those of its points (and balls) given, beside it as it starts to tip, if something it does not stand on does: of
+    /// that, the loose elements that do not stand without it, or have themselves just given way.
+    /// `None`: what it stands on stops it, or the terrain.
     #[allow(clippy::too_many_arguments)]
-    fn jammed(&mut self, id: u32, falling: &Falling, local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], span: f32, size: f32) -> Vec<u32> {
+    fn stopped_beside(&mut self, id: u32, falling: &Falling, stood: &[Node], gave_way: &BTreeSet<(u32, u32)>, (local, radii): &(Vec<[f32; 3]>, Vec<f32>), tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], span: f32, size: f32) -> Option<Vec<u32>> {
+        let mut near = self.close_to(id, tf, falling, span);
+        near.retain(|other| !stood.contains(&Node::Element(*other)));
+        if near.is_empty() || !self.tips_without(falling, &near, local, radii, tf, pivot, u, span, size) {
+            return None;
+        }
+        let by: Vec<u32> = near.iter().copied().filter(|&other| self.footing(other) == Some(Footing::Loose) && (gave_way.contains(&(other, id)) || !self.stands_without(other, id))).collect();
+        // What is firm may stop it as well.
+        let alone = by.len() == near.len() || (!by.is_empty() && self.tips_without(falling, &by, local, radii, tf, pivot, u, span, size));
+        Some(if alone { by } else { Vec::new() })
+    }
+
+    /// The elements the element `id` at `tf` may touch, but what is `falling`, in order.
+    fn close_to(&mut self, id: u32, tf: PlacementTransform, falling: &Falling, span: f32) -> Vec<u32> {
         let Some((lo, hi)) = self.find(id).cloned().and_then(|pl| self.local_box(&pl)).map(|(lo, hi)| super::shared::corners_box(tf, lo, hi)) else { return Vec::new() };
         let pad = 2.0 * STOP * span;
         let (lo, hi) = (lo.map(|v| v - pad), hi.map(|v| v + pad));
         let mut near = self.scene.solid_placed_overlapping(lo, hi);
         // Carved ones (a sawn limb among them) are solid in the SDF layer, not in the scene.
         near.extend(self.sdf_entries_near(lo, hi, Some(id)).iter().map(|e| e.placed.id));
+        near.retain(|other| !falling.elements.contains(other));
         near.sort_unstable();
         near.dedup();
-        let by: Vec<u32> = near.into_iter().filter(|other| !falling.elements.contains(other)).filter(|&other| self.footing(other) == Some(Footing::Loose) && !self.stands_without(other, id)).collect();
-        let mut without = falling.clone();
-        without.elements.extend(&by);
-        if by.is_empty() || self.tip(&without, local, radii, tf, pivot, u, MIN_TIP_STEP, span, size).1 < 0.5 * MIN_TIP_STEP {
-            return Vec::new();
+        near
+    }
+
+    /// Whether the element `id` slides (`slid`) if what does not stand without it is taken along, that stops it: a
+    /// splinter in the way of the trunk it leans on. Then that falls with it.
+    #[allow(clippy::too_many_arguments)]
+    fn slides_with(&mut self, id: u32, falling: &mut Falling, pts: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, u: [f32; 2], span: f32, size: f32) -> Option<[f32; 3]> {
+        let near = self.close_to(id, tf, falling, span);
+        let by: Vec<u32> = near.into_iter().filter(|&other| self.footing(other) == Some(Footing::Loose) && !self.stands_without(other, id)).collect();
+        if by.is_empty() || self.settle_spent >= SETTLE_BUDGET {
+            return None;
         }
-        by
+        let mut with = falling.clone();
+        by.into_iter().for_each(|other| self.falls_with(&mut with, other));
+        let d = self.slid(&with, pts, radii, u, span, size)?;
+        *falling = with;
+        Some(d)
+    }
+
+    /// Those of `ids` within `far` of the element `id` at `tf`, but what is `falling` or it has `stood` on.
+    fn near_among(&mut self, id: u32, tf: PlacementTransform, far: f32, ids: &BTreeSet<u32>, falling: &Falling, stood: &[Node]) -> Vec<u32> {
+        let Some((lo, hi)) = self.find(id).cloned().and_then(|pl| self.local_box(&pl)).map(|(lo, hi)| super::shared::corners_box(tf, lo, hi)) else { return Vec::new() };
+        let near = |other: &u32| self.world_box(*other).is_some_and(|(olo, ohi)| (0..3).all(|a| ohi[a] + far >= lo[a] && olo[a] - far <= hi[a]));
+        ids.iter().copied().filter(|other| !falling.elements.contains(other) && !stood.contains(&Node::Element(*other)) && near(other)).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tips_without(&mut self, falling: &Falling, gone: &[u32], local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], span: f32, size: f32) -> bool {
+        let mut without = falling.clone();
+        without.elements.extend(gone);
+        self.tip(&without, local, radii, tf, pivot, u, MIN_TIP_STEP, span, size).1 >= 0.5 * MIN_TIP_STEP
+    }
+
+    /// How far the element at `tf` has to go back, away from `u`, to have room to tip over `pivot` that way beside
+    /// what stops it (`by`), as the feet of two halves are pushed apart: as far as it comes over that, turning until
+    /// it lies. Along the ground, up a gentle rise if need be; less if it has not that much room; `None` if it
+    /// has none, or needs none.
+    #[allow(clippy::too_many_arguments)]
+    fn gives_way(&mut self, falling: &Falling, by: &[u32], local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], most: f32, span: f32, size: f32) -> Option<[f32; 3]> {
+        let mut without = falling.clone();
+        without.elements.extend(by);
+        // How far it turns until it lies, asked of a few of its points at a few angles at once: to a step's grain.
+        const ANGLES: usize = 12;
+        let few = local.len().div_ceil(GIVES_BY).max(1);
+        let some: Vec<usize> = (0..local.len()).step_by(few).collect();
+        let turned: Vec<[f32; 3]> = (0..=ANGLES)
+            .flat_map(|k| {
+                let at = tipped(tf, pivot, u, most * k as f32 / ANGLES as f32);
+                some.iter().map(move |&i| at.local_to_world_point(local[i]))
+            })
+            .collect();
+        let deep = self.signed_obstacle_distances(&without, &turned, size, 0.1 * span);
+        let stop = STOP * span;
+        let lands = |k: &usize| (0..some.len()).any(|j| { let d = deep[k * some.len() + j]; d - radii[some[j]] < -2.0 * stop && d < deep[j] - stop });
+        let lies = most * (1..=ANGLES).find(lands).unwrap_or(ANGLES) as f32 / ANGLES as f32;
+        let pts: Vec<[f32; 3]> = local.iter().map(|&p| tf.local_to_world_point(p)).collect();
+        let reaches = |angle: f32| {
+            let (s, c) = (math::sin(angle), math::cos(angle));
+            pts.iter().zip(radii).map(|(p, r)| { let d = sub(*p, pivot); (d[0] * u[0] + d[2] * u[1]) * c + d[1] * s + r }).fold(f32::NEG_INFINITY, f32::most)
+        };
+        // How far off the nearest of them begins; no nearer than it reaches now.
+        let mut begins = f32::INFINITY;
+        for &other in by {
+            let (Some(at), Some((theirs, r))) = (self.find(other).map(|p| p.transform()), self.balls_of(other)) else { continue };
+            begins = theirs.iter().zip(&r).map(|(&p, r)| { let d = sub(at.local_to_world_point(p), pivot); d[0] * u[0] + d[2] * u[1] - r }).fold(begins, f32::least);
+        }
+        let far = (1..=16).map(|k| reaches(lies * k as f32 / 16.0)).fold(0.0, f32::most) - begins.most(reaches(0.0)) + 2.0 * stop;
+        if far <= stop {
+            return None;
+        }
+        for rise in [0.0, super::objects::SHOVE_CLIMB] {
+            let way = [-u[0], rise, -u[1]];
+            let went = self.free_along(falling, &pts, radii, way, far, span, size);
+            if went >= 0.1 * far {
+                return Some(way.map(|c| c * went));
+            }
+        }
+        None
     }
 
     /// Whether the loose element `id` would stand where it is without the element `without`.
@@ -1668,7 +1824,7 @@ impl World {
     /// until it stands; then onto water. It stands on what it touches that is borne without it
     /// (`borne_without`); what is not falls with it (`falls_with`). It rests on what it then touches, or
     /// is wedged in.
-    fn fall(&mut self, id: u32, push: &mut Option<([f32; 2], Option<[f32; 3]>)>, gave_way: &mut BTreeSet<u32>, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<Fell, String> {
+    fn fall(&mut self, id: u32, push: &mut Option<([f32; 2], Option<[f32; 3]>)>, gave_way: &mut BTreeSet<(u32, u32)>, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<Fell, String> {
         let _span = tracing::info_span!("fall").entered();
         if self.footing(id) != Some(Footing::Loose) {
             return Ok(Fell::NOT);
@@ -1700,7 +1856,7 @@ impl World {
         let mut falling = Falling::default();
         self.falls_with(&mut falling, id);
         // Fixed to what stands without it, it hangs there.
-        if self.graph.attached_of(id).iter().any(|on| self.borne_without(on, &falling.elements)) {
+        if self.graph.fastened_to(id).iter().any(|on| self.borne_without(on, &falling.elements)) {
             return Ok(Fell::NOT);
         }
         let (mut tf, mut pivot) = (start, None);
@@ -1719,7 +1875,7 @@ impl World {
             // Broken at a known edge, it first tips over that edge.
             if let Some((u, Some(edge))) = *push {
                 *push = None;
-                let (next, angle) = self.tip(&falling, &local, &radii, tf, edge, u, MAX_TIP, span, size);
+                let (next, angle, ..) = self.tip(&falling, &local, &radii, tf, edge, u, MAX_TIP, span, size);
                 if angle >= 0.5 * MIN_TIP_STEP {
                     trace_turn(&mut path, tf, edge, u, angle, span);
                     pivot.get_or_insert(edge);
@@ -1747,7 +1903,8 @@ impl World {
                     if self.settle_spent >= SETTLE_BUDGET {
                         break;
                     }
-                    if let Some(delta) = self.slide_off_snag(&falling, &pts, &radii, span, size) {
+                    let delta = self.slide_off_snag(&falling, &pts, &radii, false, span, size);
+                    if let Some(delta) = delta {
                         tf.pos = [tf.pos[0] + delta[0], tf.pos[1] + delta[1], tf.pos[2] + delta[2]];
                         continue;
                     }
@@ -1782,10 +1939,32 @@ impl World {
             let r = sub(com, stand[k]);
             let hung = std::f32::consts::PI - math::atan2(r[0] * u[0] + r[2] * u[1], r[1]);
             if hung < 0.5 * MIN_TIP_STEP {
+                // Hooked over it, if that holds it: only grazing it, it goes down past it.
+                let dy = self.drop_distance(&falling, &pts, &radii, span, size);
+                if dy > 2.0 * STOP * span {
+                    tf.pos[1] -= dy;
+                    continue;
+                }
+                if self.settle_spent >= SETTLE_BUDGET {
+                    break;
+                }
                 rests = true;
                 break;
             }
-            let (next, angle) = self.tip(&falling, &local, &radii, tf, stand[k], u, MAX_TIP.least(hung), span, size);
+            // What has just given way for it makes room for the one of them: it gives way for the other.
+            let has_given = |to: &BTreeSet<(u32, u32)>| to.range((id, 0)..=(id, u32::MAX)).next().is_some();
+            let made_room = if pushed.is_some() || has_given(gave_way) { Vec::new() } else { let for_it = gave_way.iter().filter(|g| g.1 == id).map(|g| g.0).collect(); self.near_among(id, tf, phys.world_span, &for_it, &falling, &stood) };
+            if !made_room.is_empty()
+                && let Some(d) = self.gives_way(&falling, &made_room, &local, &radii, tf, stand[k], u, MAX_TIP.least(hung), span, size)
+            {
+                if self.settle_spent >= SETTLE_BUDGET {
+                    break;
+                }
+                gave_way.extend(made_room.iter().map(|&for_it| (id, for_it)));
+                tf.pos = [0, 1, 2].map(|a| tf.pos[a] + d[a]);
+                continue;
+            }
+            let (next, angle, leans, stopped) = self.tip(&falling, &local, &radii, tf, stand[k], u, MAX_TIP.least(hung), span, size);
             if angle < 0.5 * MIN_TIP_STEP {
                 // Out of budget, it did not turn for want of asking, not for meeting a face: it goes
                 // on later. (Taken for meeting one, it slid as well, two more askings of its whole
@@ -1798,25 +1977,33 @@ impl World {
                 // below the edge, as a log hung over a wall's top): it slides off the way it
                 // overhangs, if nothing is in its way, and drops.
                 if slides < MAX_SLIDES {
-                    // Up against something that would fall but for it, it is held by nothing: it gives way
-                    // backwards (the halves of a trunk sawn over a ditch), or takes it along.
-                    let mut d = self.slid(&falling, &pts, &radii, u, span, size);
-                    if d.is_none() && self.settle_spent < SETTLE_BUDGET {
-                        let by = self.jammed(id, &falling, &local, &radii, tf, stand[k], u, span, size);
-                        if !by.is_empty() {
+                    // But not towards what is beside it: that would put it over it (the one half of a bench over
+                    // the other; hand test, G90).
+                    let by_these: (Vec<_>, Vec<_>) = stopped.iter().map(|&i| (local[i], radii[i])).unzip();
+                    let d = match self.stopped_beside(id, &falling, &stood, gave_way, &by_these, tf, stand[k], u, span, size) {
+                        _ if self.settle_spent >= SETTLE_BUDGET => break,
+                        None => self.slid(&falling, &pts, &radii, u, span, size).or_else(|| self.slides_with(id, &mut falling, &pts, &radii, tf, u, span, size)),
+                        // It leans on what is firm, if its weight is between that and what it stands on.
+                        Some(by) if by.is_empty() => if leans < r[0] * u[0] + r[2] * u[1] { self.slid(&falling, &pts, &radii, u, span, size) } else { None },
+                        // Up against something that would fall but for it, it is held by nothing: it gives way
+                        // backwards (the halves of a trunk sawn over a ditch), or takes it along.
+                        Some(by) => {
                             // Once: come back there, it would go to and fro without end.
-                            if gave_way.insert(id) {
-                                d = self.slid(&falling, &pts, &radii, u.map(|c| -c), span, size);
+                            let d = if has_given(gave_way) { None } else { self.gives_way(&falling, &by, &local, &radii, tf, stand[k], u, MAX_TIP.least(hung), span, size) };
+                            if self.settle_spent >= SETTLE_BUDGET {
+                                break;
                             }
-                            if d.is_none() && self.settle_spent < SETTLE_BUDGET {
+                            gave_way.extend(by.iter().map(|&for_it| (id, for_it)));
+                            if d.is_none() {
                                 by.into_iter().for_each(|other| self.falls_with(&mut falling, other));
                                 continue;
                             }
+                            d
                         }
-                    }
+                    };
                     if let Some(d) = d {
                         slides += 1;
-                        tf.pos = [tf.pos[0] + d[0], tf.pos[1], tf.pos[2] + d[1]];
+                        tf.pos = [0, 1, 2].map(|a| tf.pos[a] + d[a]);
                         continue;
                     }
                 }
@@ -1827,6 +2014,20 @@ impl World {
                 // It may go another way than it was pushed.
                 if pushed.is_some() {
                     continue;
+                }
+                // Leaning, it has its weight between what it stands on and what it leans on. Against one steep
+                // face only, no farther out than its middle, it is held by nothing, and slips off (a house on a
+                // deck tipped on its side; hand test, G96).
+                if slides < MAX_SLIDES && leans < r[0] * u[0] + r[2] * u[1] {
+                    let delta = self.slide_off_snag(&falling, &pts, &radii, true, span, size);
+                    if let Some(delta) = delta {
+                        slides += 1;
+                        tf.pos = [0, 1, 2].map(|a| tf.pos[a] + delta[a]);
+                        continue;
+                    }
+                    if self.settle_spent >= SETTLE_BUDGET {
+                        break;
+                    }
                 }
                 rests = true;
                 break;
@@ -1853,7 +2054,7 @@ impl World {
         after.set_transform(tf);
         self.restore_placed(after);
         let _ = self.settle_buoyancy_for(id, 0.0);
-        let fixed: Vec<Relation> = self.graph.into_node(&Node::Element(id)).filter(|r| r.kind == Kind::AttachedTo).collect();
+        let fixed: Vec<Relation> = self.graph.into_node(&Node::Element(id)).filter(|r| r.kind == Kind::AttachedTo || self.graph.mounts(r.kind)).collect();
         self.unrelate_moved(id);
         // What it came to lie on is asked how it stands with it.
         for on in self.settle_relations(id).into_iter().filter_map(Node::element) {
@@ -1926,8 +2127,10 @@ impl World {
                 PlacementTransform::with_rot([0, 1, 2].map(|a| to.pos[a] + arm[a]), quat_normalize(quat_mul(turn, was.rot)), was.scale)
             };
             let goal = carried(end);
-            // Those that come after it are not there yet.
-            let there = self.place_among(id, goal, &with[k + 1..]).ok().or_else(|| {
+            // Those that come after it are not there yet; and what it is fastened to is in its way nowhere.
+            let tied = fixed.iter().any(|r| r.from == Node::Element(id));
+            let gone: Vec<u32> = with[k + 1..].iter().copied().chain(tied.then_some(host)).collect();
+            let there = self.place_among(id, goal, &gone).ok().or_else(|| {
                 let mut there = before.clone();
                 there.set_transform(goal);
                 let (lo, _) = self.placed_box(&there)?;

@@ -1393,7 +1393,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let reach = a.reach * 45.0;
         let aim_hit = ctx.place.current().cloned().and_then(|el| ctx.world.0.aimed_for(&el, pivot, dir, psize, reach));
         ctx.place.aim = aim_hit;
-        ctx.place.ask_stand(&mut ctx.world.0, psize);
+        ctx.place.ask_stand(&mut ctx.world.0, psize, false);
 
         // `O`: auto-fit / snap selected element to aimed carved opening (or its authored `element.site`).
         if !ctrl && keys.just_pressed(KeyCode::KeyO)
@@ -1508,6 +1508,11 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             && let Some(elem) = ctx.place.current().cloned()
         {
             let fitted_snap = ctx.place.fitted.clone().filter(|s| s.module == elem.module);
+            ctx.place.ask_stand(&mut ctx.world.0, psize, true);
+            if let Some(why) = ctx.place.why_not(psize) {
+                let why = why.to_string();
+                return player.say(why);
+            }
             let placement = if let Some(snap) = fitted_snap {
                 Some((snap.transform.pos, 0.0, Some(snap.transform.rot), snap.transform.scale, snap.opening, snap.params))
             } else {
@@ -2857,6 +2862,9 @@ fn hud(
             }
         } else {
             s += "\nPLACE: (no .wasm elements found — run ./elements/build.sh or plateau make-element)";
+        }
+        if let Some(why) = place.why_not(b.size) {
+            s += &format!("\n{why}");
         }
         if let Some(line) = bounds::told(world, &place, b.size) {
             s += &format!("\n{line}: the box about it");

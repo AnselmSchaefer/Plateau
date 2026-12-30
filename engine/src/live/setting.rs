@@ -11,15 +11,19 @@
 //! down: what is over it leaves it no room. And the way there is free: most of what of it is in the
 //! open goes there straight and meets nothing, so it comes out on the side it was asked for on, and
 //! never through a ceiling into the room above.
+//!
+//! What is newly placed is asked the same (`World::room_for_new`), but is never moved: it goes where it is
+//! asked for, or nowhere.
 
 use super::World;
 use super::falls::{STOP, bounds};
 use super::moves::Except;
-use crate::compose::PlacementTransform;
+use super::relations::{skin_points, solid_faces};
+use crate::compose::{CompiledElement, PlacementTransform};
 use crate::graph::Node;
 use crate::laws::length;
 use crate::math::Exact;
-use crate::{LARGEST, Result, SMALLEST};
+use crate::{LARGEST, Region, Result, SMALLEST};
 
 /// How often a thing is pushed out of what it is in.
 const PUSHES: usize = 24;
@@ -31,11 +35,55 @@ const ASIDE: f32 = 0.5;
 /// A face at least this level holds up what is on it, and turned as far down is over what is under it.
 const LEVEL: f32 = 0.5;
 
+/// How far apart the points all over a thing not yet placed are that are asked whether they are in something,
+/// as a share of its size, and the most of them.
+const SKIN_GAP: f32 = 0.025;
+const MOST_SKIN: usize = 1024;
+/// What of a thing may be in the ground it stands on: what is no higher over its foot than ground so steep comes
+/// up there, and a share of how tall it is; and, but for what is rooted (a trunk on a slope, a bridge's ends in its
+/// banks), no deeper than such a share. Or than a share of how tall who puts it there is, for what is small to them.
+const SLOPE: f32 = 1.2;
+const FOOT: f32 = 0.06;
+const DEEP: f32 = 0.2;
+const BUMPS: f32 = 0.012;
+
+/// The solid of a thing not yet placed, in its own frame.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    skin: Vec<[f32; 3]>,
+    span: f32,
+    tall: f32,
+    rooted: bool,
+}
+
+impl Shape {
+    /// That of `el`, made with `seed` and `params`, but what of it is meant to be in the ground: the roots of what
+    /// is rooted, all below where it stands. `None` if it is ground itself, or none of it is solid.
+    pub fn of(el: &CompiledElement, seed: u64, params: &[f32]) -> crate::Result<Option<Shape>> {
+        if el.is_sdf() {
+            return Ok(None);
+        }
+        let scene = el.compiled.instantiate_with(seed, params)?.scene()?;
+        if !scene.instances.iter().any(|i| i.solid) {
+            return Ok(None);
+        }
+        let (lo, hi) = bounds(&solid_faces(&scene, PlacementTransform::IDENTITY).0);
+        let span = (0..3).map(|a| hi[a] - lo[a]).fold(1e-4, f32::most);
+        let mut skin = skin_points(&scene, SKIN_GAP * span, MOST_SKIN);
+        if el.rooted {
+            skin.retain(|p| p[1] > 0.02 * span);
+        }
+        Ok(Some(Shape { skin, span, tall: hi[1] - lo[1], rooted: el.rooted }))
+    }
+}
+
 /// A thing's solid where it is asked: balls, and how large it is.
 struct Solid {
     pts: Vec<[f32; 3]>,
     radii: Vec<f32>,
     span: f32,
+    /// The size the world is asked at, if larger than its own.
+    seen: f32,
     /// What is asked nothing of: the thing itself, and what is as if it were not there.
     but: Except,
 }
@@ -46,7 +94,7 @@ impl Solid {
     }
 
     fn size(&self) -> f32 {
-        self.span.clamp(SMALLEST, LARGEST)
+        self.span.most(self.seen).clamp(SMALLEST, LARGEST)
     }
 
     fn moved(&self, by: [f32; 3]) -> Vec<[f32; 3]> {
@@ -74,7 +122,7 @@ impl World {
         let (Some(phys), Some((local, radii))) = (self.physics_of(id), self.balls_of(id)) else { return Ok(tf) };
         let mut but = Except::one(id);
         but.elements.extend(gone);
-        let it = Solid { pts: local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii, span: phys.world_span.most(1e-4), but };
+        let it = Solid { pts: local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii, span: phys.world_span.most(1e-4), seen: 0.0, but };
         let stop = it.stop();
         let (depth, deepest) = self.depths_of(&it, [0.0; 3]);
         let Some(first) = deepest.filter(|d| d.into > stop) else { return Ok(tf) };
@@ -90,8 +138,39 @@ impl World {
         }
         match out {
             Some(by) => Ok(PlacementTransform { pos: [0, 1, 2].map(|a| tf.pos[a] + by[a]), ..tf }),
-            None => Err(self.no_room(id, &it, first)),
+            None => {
+                let name = self.element_name(id);
+                Err(self.no_room(&name, &it, first))
+            }
         }
+    }
+
+    /// Whether the thing called `name`, its solid `shape`, has room at `tf`, where it is not yet: none of it is in
+    /// anything, but a foot in the ground it stands on. Asked of the ground as one `size` tall has it, who puts it
+    /// there: finer, the lawn's bumps are in all that is small. `Err`: why not, as of what is set down.
+    pub fn room_for_new(&mut self, name: &str, shape: &Shape, tf: PlacementTransform, size: f32) -> Result<(), String> {
+        let _span = tracing::info_span!("room_for_new").entered();
+        let it = Solid { pts: shape.skin.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii: vec![0.0; shape.skin.len()], span: shape.span * tf.scale, seen: size, but: Except::default() };
+        let stop = it.stop();
+        let (field, who) = self.solid_distances(&it.pts, it.size(), it.span + 4.0 * stop, &it.but, &[]);
+        let mut deep: Vec<usize> = (0..field.len()).filter(|&k| -field[k] > stop).collect();
+        deep.sort_by(|&a, &b| field[a].total_cmp(&field[b]).then(a.cmp(&b)));
+        let tall = shape.tall * tf.scale;
+        let low = if shape.rooted { tf.pos[1] } else { it.pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::least) };
+        let foot = (FOOT * tall).most(BUMPS * size);
+        let deepest = if shape.rooted { f32::INFINITY } else { (DEEP * tall).most(BUMPS * size) };
+        for k in deep {
+            let ground = match &who[k] {
+                Node::Element(e) => self.find(*e).is_some_and(|pl| self.is_sdf_element(pl)),
+                what => *what == Node::Terrain,
+            };
+            let [x, y, z] = [0, 1, 2].map(|a| it.pts[k][a] - tf.pos[a]);
+            if ground && -field[k] <= deepest && y + tf.pos[1] - low <= SLOPE * (x * x + z * z).sqrt() + foot {
+                continue;
+            }
+            return Err(self.no_room(name, &it, Deepest { into: -field[k], at: it.pts[k], what: who[k].clone() }));
+        }
+        Ok(())
     }
 
     /// How far `it`, as deep in things as `depth` and `first` say, is to be moved to be in nothing: pushed
@@ -191,10 +270,9 @@ impl World {
         (all - met) as f32 >= FREE * all as f32
     }
 
-    /// Why there is no room for the element `id` as `it` is: how high the place is and how tall it is,
+    /// Why there is no room for the thing called `name` as `it` is: how high the place is and how tall it is,
     /// if that is why; else what it would be in, and how deep.
-    fn no_room(&mut self, id: u32, it: &Solid, deepest: Deepest) -> String {
-        let name = self.element_name(id);
+    fn no_room(&mut self, name: &str, it: &Solid, deepest: Deepest) -> String {
         let (lo, hi) = bounds(&it.pts);
         let tall = hi[1] - lo[1];
         // From where it was to stand, or its middle: up to what is over it and down to what is under.

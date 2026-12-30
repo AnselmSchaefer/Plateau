@@ -1,11 +1,13 @@
-//! How a thing is stood on uneven ground (docs/HAND_FINDINGS.md, G11): on its feet, turned as the
-//! ground under them slopes where that is gentle, so that none is in the ground nor in the air; else
-//! upright on the highest. Asked by whoever places it, before they do, so the ghost shows it: a
-//! `Place` lays a thing exactly where it says.
+//! Where a thing newly placed goes (docs/HAND_FINDINGS.md, G11, G91, G92): what stands by itself on its
+//! feet, turned as the ground under them slopes where that is gentle, so that none is in the ground nor in
+//! the air; and nowhere where it would not stay so. And its solid has room there (`setting`). Asked by
+//! whoever places it, before they do, so the ghost shows it, or is red and says why not: a `Place` lays a
+//! thing exactly where it says, if there is room for it.
 
 use super::World;
 use crate::vehicle::Medium;
-use super::relations::solid_faces;
+use super::relations::{skin_points, solid_faces};
+use super::setting::Shape;
 use crate::{Region, Result};
 use crate::compose::{CompiledElement, PlacementTransform, quat_mul, quat_normalize, quat_rotate};
 use crate::math::Exact;
@@ -17,11 +19,46 @@ const ROUNDS: usize = 4;
 /// Into how many squares each way what it stands on is parted, its lowest points taken of each.
 const SQUARES: usize = 12;
 
+/// What stands by itself does so on ground that slopes as much, whichever way: less, and it is a stick.
+const STEADY: f32 = 0.08;
+/// How often round a thing is tried to stand another way, where it does not stand as it is turned.
+const TURNS: usize = 12;
+
+/// A thing about to be placed: what it stands on, if it stands by itself, and its solid, if it has one.
+#[derive(Clone, Debug, Default)]
+pub struct New {
+    name: String,
+    pub feet: Option<Feet>,
+    solid: Option<Shape>,
+}
+
+impl New {
+    /// `el`, made with `seed` and `params`.
+    pub fn of(el: &CompiledElement, seed: u64, params: &[f32]) -> Result<New> {
+        Ok(New { name: el.name.clone(), feet: Feet::of(el, seed, params)?, solid: Shape::of(el, seed, params)? })
+    }
+}
+
+/// Why a thing does not stand where it is asked to.
+enum Falls {
+    /// It would tip over there, turned as it is, or the ground is steeper than it is turned to. Upright on its
+    /// highest foot it would be there, if the ground was found under it.
+    Over(Option<PlacementTransform>),
+    /// Nothing is under it.
+    Nothing,
+    /// Something upright is where its feet would be.
+    InTheWay,
+}
+
 /// What an element may touch the ground with, in its own frame, and the middle of its mass.
 #[derive(Clone, Debug)]
 pub struct Feet {
     at: Vec<[f32; 3]>,
     middle: [f32; 3],
+    span: f32,
+    /// It stands by itself on nearly level ground, however that slopes. Else it hangs, rolls, or is stuck in
+    /// something: where it does not stand it is put upright.
+    steady: bool,
 }
 
 impl Feet {
@@ -35,12 +72,16 @@ impl Feet {
         if !made.parts()?.parts.is_empty() {
             return Ok(None);
         }
-        let (points, faces) = solid_faces(&made.scene()?, PlacementTransform::IDENTITY);
+        let scene = made.scene()?;
+        let (mut points, faces) = solid_faces(&scene, PlacementTransform::IDENTITY);
         let lo = points.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].least(p[a])));
         let hi = points.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].most(p[a])));
         if points.is_empty() || lo[1] < -0.15 {
             return Ok(None);
         }
+        // And between its corners: a log has them at its ends alone, and lay with its middle in a rise.
+        let long = (0..3).map(|a| hi[a] - lo[a]).fold(1e-3, f32::most);
+        points.extend(skin_points(&scene, 0.04 * long, 4096).into_iter().filter(|p| p[1] <= lo[1] + 0.1 * long));
         // Nothing higher than this meets the ground, turned as far as it ever is.
         let across = ((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[2] - lo[2]) * (hi[2] - lo[2])).sqrt();
         let reach = lo[1] + GENTLE * across + 1e-4;
@@ -73,22 +114,56 @@ impl Feet {
         }
         let middle = [0, 1, 2].map(|k| mid[k] + sum[k] / volume);
         let held = volume > 0.0 && (0..3).all(|k| (lo[k]..=hi[k]).contains(&middle[k]));
-        Ok(Some(Feet { at, middle: if held { middle } else { mid } }))
+        let middle = if held { middle } else { mid };
+        // On ground that slopes a little, whichever way: turned with that, and hardly more.
+        let steady = [(STEADY, 0.0), (-STEADY, 0.0), (0.0, STEADY), (0.0, -STEADY)].into_iter().all(|(x, z)| {
+            let needs: Vec<([f32; 2], f32)> = at.iter().map(|p| ([p[0], p[2]], x * p[0] + z * p[2] - p[1])).collect();
+            // Turned with it, its middle comes to be over a place farther down.
+            let high = middle[1] - lo[1];
+            tilt(&needs, [middle[0] - x * high, middle[2] - z * high]).iter().all(|t| t.abs() < 0.5 * GENTLE)
+        });
+        Ok(Some(Feet { at, middle, span: long, steady }))
     }
 }
 
 impl World {
-    /// Where a thing with these `feet`, turned by `yaw` and `scale` times its size, stands when put down
-    /// at `at` by one `size` tall: on its feet, turned as far as the ground slopes under them, over `at`.
-    /// Upright on its highest foot where that is steeper than it is turned to, or would not hold it.
-    /// `None`: nothing is under it, something is in its way there, or it is put on water.
-    pub fn stand(&mut self, feet: &Feet, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Option<PlacementTransform> {
-        if self.medium_at([at[0], at[1] - 0.02 * size, at[2]], size) == Medium::Water {
-            return None;
+    /// Where the thing `new`, turned by `yaw` and `scale` times its size, comes to be when one `size` tall puts it
+    /// down at `at`: standing on its feet there, or as it is aimed if it has none. `Err`: it
+    /// would not stay there, or has no room, in words.
+    pub fn place_for(&mut self, new: &New, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Result<PlacementTransform, String> {
+        let tf = match &new.feet {
+            Some(feet) => self.stand(feet, at, yaw, scale, size)?,
+            None => PlacementTransform::new(at, yaw, scale),
+        };
+        if let Some(solid) = &new.solid {
+            self.room_for_new(&new.name, solid, tf, size)?;
         }
-        let upright = PlacementTransform::new([at[0], 0.0, at[2]], yaw, scale);
-        let mut tf = upright;
-        let mut highest = None;
+        Ok(tf)
+    }
+
+    /// Where a thing with these `feet`, turned by `yaw` and `scale` times its size, stands when put down
+    /// at `at` by one `size` tall: on its feet, turned as far as the ground slopes under them, over `at`; on
+    /// water as it is aimed, for the water bears it. `Err`: it would fall over there, or nothing is under it.
+    pub fn stand(&mut self, feet: &Feet, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Result<PlacementTransform, String> {
+        if self.medium_at([at[0], at[1] - 0.02 * size, at[2]], size) == Medium::Water {
+            return Ok(PlacementTransform::new(at, yaw, scale));
+        }
+        match self.stands_turned(feet, at, yaw, scale, size) {
+            Ok(tf) => Ok(tf),
+            Err(Falls::Nothing) => Err("nothing is under it there".into()),
+            Err(Falls::InTheWay) => Err("no room for it there: something is in its way".into()),
+            Err(Falls::Over(Some(upright))) if !feet.steady => Ok(upright),
+            Err(Falls::Over(_)) => {
+                let turned = |k: usize| yaw + k as f32 * (2.0 * std::f32::consts::PI / TURNS as f32);
+                let another = (1..TURNS).any(|k| self.stands_turned(feet, at, turned(k), scale, size).is_ok());
+                Err(if another { "it would fall over here: turn it (R)" } else { "too steep here" }.into())
+            }
+        }
+    }
+
+    fn stands_turned(&mut self, feet: &Feet, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Result<PlacementTransform, Falls> {
+        let mut tf = PlacementTransform::new([at[0], 0.0, at[2]], yaw, scale);
+        let mut upright = None;
         for round in 0..=ROUNDS {
             let points: Vec<[f32; 3]> = feet.at.iter().map(|&p| tf.local_to_world_point(p)).collect();
             let mut needs = Vec::with_capacity(points.len());
@@ -97,30 +172,38 @@ impl World {
                 let across = ((p[0] - at[0]) * (p[0] - at[0]) + (p[2] - at[2]) * (p[2] - at[2])).sqrt();
                 let from = GENTLE * across + 0.05 * size;
                 let start = [p[0] as f64, (at[1] + from) as f64, p[2] as f64];
-                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], size, 2.0 * from).ok()? {
+                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], size, 2.0 * from).ok().flatten() {
                     if start[1] - hit[1] < 0.001 * size as f64 {
-                        return None;
+                        // In something already: a hillside steeper than it is turned to, or a wall.
+                        let out = crate::edit::surface_normal(&mut self.combined(), start, size).unwrap_or([0.0, 1.0, 0.0]);
+                        return Err(if out[1] >= super::relations::LEVEL { Falls::Over(upright) } else { Falls::InTheWay });
                     }
                     needs.push(([p[0] - at[0], p[2] - at[2]], hit[1] as f32 - p[1]));
                 }
             }
-            let up = needs.iter().map(|n| n.1).reduce(|a, b| a.most(b))?;
-            let highest = *highest.get_or_insert(PlacementTransform { pos: [at[0], up, at[2]], ..upright });
+            let up = needs.iter().map(|n| n.1).reduce(|a, b| a.most(b)).ok_or(Falls::Nothing)?;
+            upright.get_or_insert(PlacementTransform { pos: [at[0], up, at[2]], ..tf });
             let middle = tf.local_to_world_point(feet.middle);
             let [a, b] = tilt(&needs, [middle[0] - at[0], middle[2] - at[2]]);
             let slope = a.abs().most(b.abs());
             if slope < 5e-4 || round == ROUNDS {
                 tf.pos[1] = up;
-                return Some(tf);
+                // Its weight is over what it touches: what is round lies along the ground and rolls down it.
+                let close = super::falls::STAND_TOLERANCE * feet.span * scale;
+                let on: Vec<[f32; 2]> = needs.iter().filter(|n| up - n.1 <= close).map(|n| n.0).collect();
+                if crate::support::overhang(&on, [middle[0] - at[0], middle[2] - at[2]], -0.05).is_some() {
+                    return Err(Falls::Over(upright));
+                }
+                return Ok(tf);
             }
             // Turned by what takes the upright to the way out of that slope.
             let n = (1.0 + a * a + b * b).sqrt();
             tf.rot = quat_normalize(quat_mul(quat_normalize([-b / n, 0.0, a / n, 1.0 + 1.0 / n]), tf.rot));
             if slope > 0.99 * GENTLE || quat_rotate(tf.rot, [0.0, 1.0, 0.0])[1] < 1.0 / (1.0 + GENTLE * GENTLE).sqrt() {
-                return Some(highest);
+                return Err(Falls::Over(upright));
             }
         }
-        None
+        Err(Falls::Over(upright))
     }
 }
 

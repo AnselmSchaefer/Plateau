@@ -1069,3 +1069,62 @@ fn an_oar_gives_way_to_what_is_in_its_way() {
     assert!(in_car(&as_rowed) > 0 && in_car(&turned) == 0, "{} of its points in the car, turned {}", in_car(&as_rowed), in_car(&turned));
     assert_eq!(within(&mut world, &turned), 0);
 }
+
+/// Thrown at the garden's wall any way round, every body that moves by its parts comes to rest, borne from
+/// below: none hangs there by what its blades sweep (G83), nor in the air.
+#[test]
+fn nothing_hangs_at_a_wall_by_its_blades() {
+    let mut world = open(garden());
+    let mut body = Body::of_size(PERSON);
+    body.feet = [30.0, 0.0, 44.0];
+    let (mut thrown, mut wrong) = (0, Vec::new());
+    for el in world.catalog.discover() {
+        let put = Action::Place { module: el.module.clone(), pos: [44.0, 0.3, 40.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] };
+        let Outcome::Done(put) = act(&mut world, LOCAL_PLAYER, &mut body, put) else { continue };
+        let id = put.added[0];
+        if !world.is_vehicle(id) {
+            act(&mut world, LOCAL_PLAYER, &mut body, Action::Remove { id });
+            continue;
+        }
+        let blades = world.runtime.parts_of(id).unwrap().parts.iter().filter(|p| matches!(p.kind, PartKind::Rotor | PartKind::Propeller)).count();
+        let reach = 0.5 * world.physics_of(id).unwrap().world_span;
+        let save = world.to_save();
+        act(&mut world, LOCAL_PLAYER, &mut body, Action::Remove { id });
+        let leans = if blades > 1 { vec![0.5, 1.1, 1.6, 2.2, 3.1] } else { vec![0.5, 1.6] };
+        for (lean, high, yaw) in leans.iter().flat_map(|&l| [(l, 1.7, 0.0), (l, 2.7, 0.8), (l, 2.7, 2.0), (l, 3.3, 3.9)]) {
+            let mut save = save.clone();
+            save.bodies = vec![plateau_engine::SavedBody { id, v: [6.0, 0.0, 0.0], w: [0.0; 3] }];
+            // Its side towards the wall's inner face or its rounded top, and leaning towards it.
+            let turn = plateau_engine::compose::euler_quat(yaw, 0.0, 0.0);
+            let (s, c) = (f32::sin(0.5 * lean), f32::cos(0.5 * lean));
+            let pl = save.elements.iter_mut().find(|e| e.id == id).unwrap();
+            pl.set_transform(plateau_engine::compose::PlacementTransform::with_rot([EAST_WALL - 1.3 * reach, high, 30.8], plateau_engine::compose::quat_mul([0.0, 0.0, -s, c], turn), 1.0));
+            let mut w = open(save);
+            w.wake(id);
+            for _ in 0..1200 / MOST_DRIVE_TICKS {
+                act(&mut w, LOCAL_PLAYER, &mut body, Action::Drive { ticks: MOST_DRIVE_TICKS });
+                if !w.vehicle(id).unwrap().awake {
+                    break;
+                }
+            }
+            thrown += 1;
+            let at = w.find(id).unwrap().transform();
+            let on_wheels = w.runtime.parts_of(id).unwrap().parts.clone().iter().any(|p| {
+                let hub = at.local_to_world_point(p.at);
+                let reach = 1.05 * p.size[0] * at.local_to_world_dir([0.0, 1.0, 0.0])[1].max(if p.kind == PartKind::Wheel { 1.0 } else { 0.0 });
+                p.kind.touches_ground() && { let mut a = Vec::new(); plateau_engine::Region::sample(&mut w.region, &[[hub[0], hub[1] - reach, hub[2]]], PERSON, &mut a).unwrap(); a[0].distance <= 0.0 }
+            });
+            // Or a corner of it is on something: a little lower, it would be in it.
+            let scene = &el.preview_scene;
+            let corners = scene.instances.iter().filter(|i| i.solid).flat_map(|i| scene.meshes[i.mesh as usize].vertices.iter().map(move |v| plateau_engine::scene::instance_local_to_world(v.pos, i)));
+            let lower: Vec<[f32; 3]> = corners.map(|p| at.local_to_world_point(p)).map(|p| [p[0], p[1] - 0.03 * reach, p[2]]).collect();
+            let mut there = Vec::new();
+            plateau_engine::Region::sample(&mut w.region, &lower, PERSON, &mut there).unwrap();
+            let held = on_wheels || there.iter().any(|a| a.distance <= 0.0);
+            if !held {
+                wrong.push(format!("{} leaning {lean} at {high}, turned {yaw}: at {:.2?}, up {:.2}, awake {}, borne {held}", el.name, at.pos, upright(&w, id), w.vehicle(id).unwrap().awake));
+            }
+        }
+    }
+    assert!(thrown > 50 && wrong.is_empty(), "{thrown} thrown; {wrong:#?}");
+}

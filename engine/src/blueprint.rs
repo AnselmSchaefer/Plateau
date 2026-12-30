@@ -1315,7 +1315,12 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
                     }
                     _ => {}
                 }
-                match world.apply_settled(Actor { id: who, body: &mut body }, action.clone()) {
+                // As a step of a design it is asked for no room, where it is built (`World::room_for_new`): nor here.
+                let mut built = action.clone();
+                if let Action::Place { fitted, .. } = &mut built {
+                    *fitted = true;
+                }
+                match world.apply_settled(Actor { id: who, body: &mut body }, built) {
                     Outcome::Done(s) if !s.fell.is_empty() => {
                         let what: Vec<String> = s.fell.iter().map(|id| world.element_name(*id)).collect();
                         out.trouble.push(of(format!("{} would fall", what.join(" and "))));

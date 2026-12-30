@@ -301,7 +301,7 @@ impl World {
             }
         };
 
-        self.carry_declared_through_cut(id, &declared, &[lower_id, upper_id], &holder);
+        self.carry_declared_through_cut(id, original.transform(), &declared, &[lower_id, upper_id], &holder);
 
         // Verify whether rooted pieces still actually hold in terrain.
         if masked || original.is_promoted() {

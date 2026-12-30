@@ -90,7 +90,7 @@ fn the_seat_meant_is_aimed_at_or_before_one() {
     let mut world = garden();
     let mut body = stand(&mut world, 38.0, 48.0, PERSON);
     let left = place(&mut world, &mut body, "bench", [36.6, 0.0, 46.6], 1.0);
-    let right = place(&mut world, &mut body, "bench", [38.0, 0.0, 46.6], 1.0);
+    let right = place(&mut world, &mut body, "bench", [38.25, 0.0, 46.6], 1.0);
     let feet = body.feet;
     let ids = |look: [f32; 3], aimed: Option<u32>| world.seats_meant(feet, look, aimed, 2.4, 0.6 * PERSON).iter().map(|s| s.0).collect::<Vec<_>>();
     let ahead = [0.0, 0.0, -1.0];

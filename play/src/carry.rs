@@ -34,7 +34,7 @@ const ASKED_AGAIN: Duration = Duration::from_millis(80);
 
 /// The ghost's colours, its light among them: where there is room, and where there is none.
 const ROOM: (Color, LinearRgba) = (Color::srgba(0.95, 0.80, 0.38, 0.38), LinearRgba::rgb(0.32, 0.24, 0.08));
-const NO_ROOM: (Color, LinearRgba) = (Color::srgba(0.95, 0.22, 0.16, 0.42), LinearRgba::rgb(0.42, 0.05, 0.03));
+pub const NO_ROOM: (Color, LinearRgba) = (Color::srgba(0.95, 0.22, 0.16, 0.42), LinearRgba::rgb(0.42, 0.05, 0.03));
 
 /// Active object currently carried by the player.
 pub struct CarriedItem {

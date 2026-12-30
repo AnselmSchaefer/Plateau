@@ -118,7 +118,7 @@ Written 2026-12-30, at the end of the user's second round of testing, for a sess
 
 | Group | What | Findings | State |
 |---|---|---|---|
-| 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | open |
+| 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | done 2026-12-30 |
 | 9 | Sawing | G72, G75 | open |
 | 10 | Water and what floats | G77, G73, G69, G78, G79, G71, G76, G82, G81, G89, G94 | open |
 | 11 | People, and what moves by them | G85, G80, G93, G105, G70 | open |
@@ -165,6 +165,12 @@ As in the first round ("How a group is done", "A group is done when" above), wit
 5. **Never `cargo clean`** until group 13 is done: recordings, pictures and measurements are in `target/`, and not in git.
 
 Not run in the test: the whole test suite. Run it once on the branch before the first change, to know where it stands.
+
+## To try by hand after the second round
+
+- **8:** a bench on the wide mound, turned with `R` until it is red and until it is not (3.5), and on the small steep one (3.6); an oak aimed at the foot of a wall and beside it, its leaves in it; the wheel turned down for a lake,
+  then `Tab` to an oak (its own size); a bench sawn in two (3.2); the oak with deck, rope and house felled from several sides (8.4), its bough sawn off, the deck untied with `Shift+3`; the copter flown into the wall's top and left
+  there (4.12), and turned over beside it (its rotors go into the grass); the strider on its back; the lantern laid on the shelf (5.8) and on a slope: its head lies beside the arm's end; the middle oak of the trial cut (7.7).
 
 ## Afterwards
 

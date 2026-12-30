@@ -600,11 +600,12 @@ while testing a plot edge beyond the crown. It declares its mount this way.
 
 ```rust
 RelationKind::new("mount", ends::ELEMENT, ends::ELEMENT)
-    .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().values(1)
+    .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().on_cut(OnCut::Anchor).values(1)
 ```
 
-The properties select this behaviour. Keep the defaults for cutting,
-removing and moving. The single number is the support's stable ID.
+The properties select this behaviour. Keep the defaults for removing and
+moving. Cut apart, the piece that keeps the place it is mounted at keeps the
+tie: a deck goes down with its bough as the tree is felled, still fastened. The single number is the support's stable ID.
 The two optional hit points stay empty. The platform must also physically
 rest on the support. A loose object placed there without a tie blocks growth.
 

@@ -677,7 +677,7 @@ fn a_deck_carved_at_its_seat_or_by_the_terrain_waits() {
     let mut w = platform(garden(), Some(7.0));
     let seat = w.find(2).unwrap().pos;
     carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [seat[0] + 0.001, seat[1], seat[2]], 0.0, None, 0.017));
-    waits(&mut w, "rider is not seated at the anchor");
+    waits(&mut w, "Branch platform does not sit where it is mounted");
 
     // A stroke on the terrain carves the deck where it stands. It is the
     // terrain's: it would stay behind when the deck rose.
@@ -691,14 +691,14 @@ fn a_deck_carved_at_its_seat_or_by_the_terrain_waits() {
     assert!(out.is_done(), "{out:?}");
     stand_back(&mut w);
     assert!(w.find(2).unwrap().is_promoted() && w.find(2).unwrap().local_edits.is_empty());
-    waits(&mut w, "a terrain carve reaches a carved rider");
+    waits(&mut w, "the ground was dug into where Branch platform on it is, or would go");
 
     // A deck carved by itself, then a terrain carve in the air where it goes.
     let mut w = platform(garden(), Some(7.0));
     carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [x + 0.045, y + 0.014, z], 0.0, None, 0.017));
     let above = [x + 0.03, y + 0.5, z];
     apply(&mut w, Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.05 }, above, 0.0, None, 1.7), hit: above, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
-    waits(&mut w, "a terrain carve reaches a carved rider");
+    waits(&mut w, "the ground was dug into where Branch platform on it is, or would go");
 }
 
 #[test]
@@ -1175,7 +1175,7 @@ fn a_cut_beside_the_deck_lets_it_rise_and_one_in_its_way_stalls_it() {
             assert_eq!(w.find(1).unwrap().local_edits, edits);
             on_tip(&mut open(w.to_save(), 0.017), 1.125);
         } else {
-            assert_eq!(reading.then, Some(Err("an edit on the body reaches anchor 7's way".into())));
+            assert_eq!(reading.then, Some(Err("it was dug into, or added to, where Branch platform would be lifted".into())));
             let old = w.to_save();
             advance(&mut w, 60, 4);
             assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
@@ -1329,7 +1329,7 @@ fn a_terrain_carve_where_the_bough_will_grow_stalls_the_deck_instead_of_strandin
     let terrain = |edit| Action::Sculpt { edit, hit: seat, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
     apply(&mut w, terrain(Edit::add(Shape::Sphere { radius: 0.03 }, seat, 0.0, Material::Stone, 1.7)));
     apply(&mut w, terrain(Edit::carve(Shape::Sphere { radius: 0.12 }, seat, 0.0, None, 1.7)));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("an edit reaches anchor 7".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("it was dug into where Branch platform is mounted".into())));
     let old = w.to_save();
     advance(&mut w, 60, 4);
     assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
@@ -1469,7 +1469,7 @@ fn a_rope_whose_hook_is_carved_away_is_not_lifted() {
     let rope = w.find(3).unwrap().clone();
     assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
     assert!(!w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider 3 no longer touches 2".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("Hanging rope no longer lies on Branch platform".into())));
     let old = w.to_save();
     w.take_changes();
     advance(&mut w, 60, 4);
@@ -1482,13 +1482,13 @@ fn water_at_the_seat_holds_no_deck() {
     let mut w = platform(garden(), Some(7.0));
     let seat = w.find(2).unwrap().pos;
     carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [seat[0] + 0.001, seat[1], seat[2]], 0.0, None, 0.017));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider is not seated at the anchor".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("Branch platform does not sit where it is mounted".into())));
     // Water put back where the wood was is no seat. Its underside a micrometre
     // above the anchor touches it, and reaches no lower than the deck did.
     let water = Shape::Box { half: [0.002, 0.001, 0.002], round: 0.0 };
     carve_deck(&mut w, Edit::add(water, [seat[0] + 0.001, seat[1] + 0.001 + 1e-6, seat[2]], 0.0, Material::Water, 0.017));
     assert_eq!(w.find(2).unwrap().local_edits.len(), 2);
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider is not seated at the anchor".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("Branch platform does not sit where it is mounted".into())));
     let old = w.to_save();
     advance(&mut w, 60, 4);
     assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
@@ -1682,7 +1682,7 @@ fn a_rope_waits_when_the_deck_is_carved_away_under_its_hook() {
     carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.015 }, [x + 0.050, y + 0.011, z], 0.0, None, 0.017));
     assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
     assert!(!w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider 3 no longer touches 2".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("Hanging rope no longer lies on Branch platform".into())));
     let old = w.to_save();
     w.take_changes();
     advance(&mut w, 60, 4);

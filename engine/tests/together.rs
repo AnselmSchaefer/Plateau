@@ -179,7 +179,8 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
     });
     // Bea places a tiny scene house inside her reserve: ann's spade beside the reserve must neither
     // promote nor carve it.
-    let tiny_house = done(&mut world, BEA, &mut bea, place(PILLAR, [40.1, lawn, 50.1], 0.01))[0];
+    let floor = bea.feet[1] as f32;
+    let tiny_house = done(&mut world, BEA, &mut bea, place(PILLAR, [40.1, floor, 50.1], 0.01))[0];
     // Points through the reserve, and about where the spade goes in.
     let inside: Vec<[f32; 3]> = (0..64).map(|k| [lo[0] + 0.2 * (k % 4) as f32 / 3.0, lo[1] + 0.2 * (k / 16) as f32 / 3.0, lo[2] + 0.2 * ((k / 4) % 4) as f32 / 3.0]).collect();
     let before = ground_at(&mut world, &inside);

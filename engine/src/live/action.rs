@@ -831,7 +831,7 @@ impl World {
             },
             Action::Sculpt { edit, hit, tool, target } => self.sculpt(actor, *edit, *hit, *tool, *target, planned_carve),
             Action::Place { module, pos, yaw, rot, scale, fitted, opening, seed, params } => {
-                self.place(actor, module, *pos, *yaw, *rot, *scale, *fitted, *opening, *seed, params)
+                self.place(actor, module, *pos, *yaw, *rot, *scale, *fitted, *opening, *seed, params, planned_carve)
             }
             Action::Remove { id } => self.remove(actor, *id),
             Action::Cut { id, hit, dir, tool, material } => self.cut(actor, *id, *hit, *dir, *tool, *material),
@@ -1592,6 +1592,7 @@ impl World {
         opening: Option<Opening>,
         seed: Option<u64>,
         params: &[f32],
+        planned: bool,
     ) -> Outcome {
         let size = actor.body.size;
         if !(scale.is_finite() && scale > 0.0)
@@ -1640,6 +1641,16 @@ impl World {
         // A landform buries no one and nothing there (I2); whoever lays it is lifted onto it.
         if self.is_sdf_element(&pl)
             && let Some(why) = self.buries(super::buried::Change::Lay(&pl), &[actor.id])
+        {
+            self.next_id = id;
+            return Outcome::Denied(why);
+        }
+        // Its solid has room there, as what is carried must have; but what is made to be in something (a door in its
+        // opening, a step of a design).
+        if !fitted && !planned && opening.is_none()
+            && let Ok(el) = self.catalog.get_or_load(module)
+            && let Some(shape) = super::setting::Shape::of(&el, pl.seed, params).ok().flatten()
+            && let Err(why) = self.room_for_new(&el.name, &shape, pl.transform(), size)
         {
             self.next_id = id;
             return Outcome::Denied(why);

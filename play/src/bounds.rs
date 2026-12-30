@@ -168,8 +168,9 @@ mod tests {
         assert!(planted.is_done(), "{planted:?}");
         place.adjust_scale(0.9, size);
         assert!((place.placement_scale(size) - 0.9 * tf.scale).abs() < 1e-4, "smaller goes on from what is shown");
-        place.adjust_scale(100.0, size);
         aim_at(&mut place, "lantern.wasm");
+        assert_eq!(place.placement_scale(size), 1.0, "each at its own size, whatever the one before was given (G88)");
+        place.adjust_scale(100.0, size);
         assert_eq!(place.placement_scale(size), 4.0, "what does not grow is as large as asked for");
         assert!(super::rooms(&world, &place, None, size).is_empty() && told(&world, &place, size).is_none());
         aim_at(&mut place, "growing-oak.wasm");

@@ -1403,7 +1403,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   are drawn at the same depth and either wins, dot by dot. Only looks.
 - **Fix wanted:** the pad reaches a little under the water, as a leaf that floats does.
 
-### G83. The copter still hangs at the garden wall, now by the edge of a rotor — open (second round)
+### G83. The copter still hangs at the garden wall, now by the edge of a rotor — fixed 2026-12-30
 
 - **Step:** 4.12. **Seen:** 2026-12-29 by the user ("much better, but still can get stuck"), pictures `1798535666.png`, `1798535675.png`, `1798535685.png`
   (`target/hand/keep/r2-g83-copter.png`); `target/hand/fix4.jsonl`, clock 100471 to the end.
@@ -1418,6 +1418,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   sweeps is solid too, and it has the same fault. The rule that lets a blade go that is too far in (`LODGED`, 5.5 cm for the copter) misses it by 4 mm.
 - **Fix wanted:** a blade may stop a body going further in, but never bear its weight: what is held by blades alone must slip off. No body
   goes to sleep that nothing bears from below: a check over all elements, together with the one of G77.
+- **Fixed:** what only its blades hold lets go of them (`advance`, `borne`, `engine/src/live/vehicles.rs`): where every way it is pushed is refused, or it is still and neither a wheel, a
+  corner of it nor water bears it from below, the discs that stop it are for that step as those it has gone through (`LODGED`), and press it out softly. So it slips off within a second or two, and held so it
+  never falls asleep. A blade still stops it going further in. The same check found a second one: a strider on its back stood 60 cm over the ground, for a leg held in every direction; now it reaches down only.
+  The recording, played on with the fix, went otherwise earlier on, so the place itself is kept as a world.
+  Tests: `a_copter_caught_by_a_rotors_rim_slips_off_the_wall` (`engine/tests/machines.rs`), `nothing_hangs_at_a_wall_by_its_blades` (`engine/tests/vehicles.rs`: every body of parts thrown at the wall, 84 throws). The half that belongs to G77 is group 10.
 
 ### G84. A door fitted into a round hole looks untidy at its edge — open, only looks (second round)
 
@@ -1464,7 +1469,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   flat back, not for the sign alone. Close to G83: nothing stays up unless something bears it.
 - **Until then:** right-click while carrying puts it back where it was picked up; or take it away and place a new one with `O`.
 
-### G87. A lantern laid on a shelf has its head inside the stone — open (second round), small
+### G87. A lantern laid on a shelf has its head inside the stone — fixed 2026-12-30
 
 - **Step:** 5.8. **Seen:** 2026-12-29 by the user and in the picture `1798537342.png` (`target/hand/keep/r2-g87-lamp-head.png`): the post lies on the shelf, of the head
   only the glow shows.
@@ -1473,8 +1478,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** the head hangs straight down however the post lies (G44, right), but asks nothing of what is under it. Strands of leaves do: they are laid along
   the ground (`hanging::shown`). What is moved by a script is left out of that (`hanging::taken`) and only turned upright (`play/src/scene.rs`).
 - **Fix wanted:** the same rule for all that hangs: it lies on what it meets, here on its side beside the arm's end.
+- **Fixed:** what hangs stiff in itself lies on what is under it (`Hung::laid`, `engine/src/hanging.rs`): turned about the point it hangs from until none of it is in the ground, on its side and lifted by its own
+  half width where that is nearer than it is long. The window asks the ground under it as it does for strands (`hang`, `play/src/scene.rs`). In the hand and high up it hangs straight down as before.
+  Test: `a_stiff_part_that_hangs_lies_on_what_is_under_it` (`engine/tests/parts.rs`), over every element that has such a part. To be looked at in the window.
 
-### G88. A new tree can be placed with its trunk in a wall — open (second round)
+### G88. A new tree can be placed with its trunk in a wall — fixed 2026-12-30
 
 - **Step:** 5.11. **Seen:** 2026-12-29, asked about by the user, in picture `1798537669.png` (`target/hand/keep/r2-g88-oak-in-block.png`);
   `target/hand/fix5.jsonl`, seq 88455: an oak at 0.39x placed at the very corner of the soil block.
@@ -1487,6 +1495,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   no trunk in a wall; only solid wood counts, leaves may touch it.
 - **Beside it, very small:** the wheel's scale stays when another element is chosen: after the lake at 0.25x the oak too was offered at 0.25x. The test list
   does not say to turn the wheel up again. Recommended, not asked yet: each element starts at its own size.
+- **Fixed:** what is newly placed is asked for room as what is set down is, in the same words (`World::room_for_new`, `engine/src/live/setting.rs`; asked by `Action::Place`, so in a shared world too): none of its
+  solid may be in anything by more than a hundredth of its size. Not counted: roots, what of it is no higher than the ground comes up on a slope (a trunk's foot, a bridge's ends in the banks), a door in its opening, a step of a design. The ghost is red and the reason stands in
+  the corner; a click then only says it. Test: `no_trunk_is_placed_in_a_wall` (`engine/tests/fits.rs`), over every rooted element; its leaves may be in the wall.
+- **Beside it:** each element is offered at its own size, whatever the wheel gave the one before (`PlaceMode::select`).
 
 ### G89. A lake laid beside a lake is laid deep down and drains the first — open (second round)
 
@@ -1500,7 +1512,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** where water stands about the rim, its level counts, not its bed: a lake touching another has the same level and joins it. What is
   laid never takes the water of what is there; where the levels cannot agree it is refused with the reason. The same for rivers.
 
-### G90. A bench sawn in two: one half slides 41 cm sideways over the other — open (second round)
+### G90. A bench sawn in two: one half slides 41 cm sideways over the other — fixed 2026-12-30
 
 - **Step:** 3.2. **Seen:** 2026-12-29 by the user ("the two pieces slide into each other"), picture `1798545154.png` (`target/hand/keep/r2-g90-bench.png`);
   `target/hand/fix3.jsonl`, `Cut` at seq 4710, `Settle` 4712 and 4714: the bench sawn through the middle.
@@ -1514,8 +1526,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** what stands on its feet and is stopped by its neighbour does not slide towards it. It gives way the other way, and only as far as it needs to turn, as real halves
   push their feet apart. The slide over an edge stays for what hangs over one. And two pieces that hold only each other up are not at rest (compare G83). To be checked on
   all elements, sawn through the middle: no piece ends up farther off than it must to lie down, and none over the other.
+- **Fixed:** what is stopped beside it, by something it does not stand on, never slides towards that (`stopped_beside`, `engine/src/live/falls.rs`). If that would not stand without it, or has itself just given way,
+  it goes back, as far as it comes over it in turning and no farther (`gives_way`), and so does the other. The bench: 20 cm the one, 15 cm the other, both with their cut ends on the grass. The slide over an edge stays.
+  And only what stands on its cut is pushed over the way it was sawn: the half beside a cut from above was thrown over its own legs.
+  Test: `what_is_sawn_through_the_middle_lies_where_it_stood` (`engine/tests/holds.rs`), every element sawn through the middle.
 
-### G91. A bench on a slope often stands level with its feet in the air — open (second round)
+### G91. A bench on a slope often stands level with its feet in the air — fixed 2026-12-30
 
 - **Step:** 3.5. **Seen:** 2026-12-29 in picture `1798545681.png` (`target/hand/keep/r2-g91-benches.png`), not reported; `target/hand/fix3.jsonl`, seq 35604: a bench at 44.46, 47.78 on the wide mound, yaw 0.
   Then reported by the user ("works for some positions, not all"), `1798545734.png` (yaw 60), `1798545736.png` (yaw 0) and `1798545738.png` (yaw 315; `target/hand/keep/r2-g91-ghost-*.png`).
@@ -1528,8 +1544,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   with a foot 27 to 42 cm up from 2.6 m off on, yaw 315 leans. Only at 13 of the 504 places does no turn hold.
 - **So made as decided with G11, but it hovers**, and nothing says why. **Decided by the user (2026-12-30):** nothing is placed hovering. The ghost is red and says "it would fall over
   here: turn it (R)" or "too steep here", as a carried thing without room does. Goes with G83 and G90: nothing stays up unless something bears it. That it does not stand is shown by the lake of seq 45392: as the ground near it changed, the hovering bench was asked and fell on its back. Step 3.6 would then change too.
+- **Fixed:** what stands by itself is placed where it stands, or not at all (`World::place_for`, `stand`, `engine/src/live/feet.rs`): "it would fall over here: turn it (R)" if it would stand turned another way, else "too steep
+  here"; the ghost is red. What stands by itself nowhere, on level ground neither (a rope, the acorn, the water gauge), is put upright as before. A `Place` itself is only asked for room, not whether it stays: a
+  design, or a script, may set down what the next step holds.
+  Test: `nothing_is_placed_hovering_or_in_a_hill` (`engine/tests/standing.rs`), every element that stands by itself, over two mounds.
 
-### G92. On steep ground a bench is placed half inside the hill — open (second round)
+### G92. On steep ground a bench is placed half inside the hill — fixed 2026-12-30
 
 - **Step:** 3.6. **Seen:** 2026-12-29 by the user, picture `1798546026.png` (`target/hand/keep/r2-g92-bench-in-mound.png`, the bench on the left); `target/hand/fix3.jsonl`, seq 54908: a bench at 0.88x at
   40.42, 41.94 on the side of the small steep mound (45 degrees there).
@@ -1541,6 +1561,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   `play/src/place.rs`), as meant for walls. All over that mound in 8 turns each: no answer in 872 of 3816, a foot up to 70 cm deep.
 - **Fix wanted:** with G88 and G91 one rule for whatever is newly placed: it has room, nothing solid of it is in the ground, and it stands by itself; else the ghost is red and says why. No answer
   is a no, never "as aimed".
+- **Fixed:** with G91. A place already in the hill is told apart from a wall by the way out of it, and is "too steep", and no answer is a no: nothing is put "as aimed" any more. The same test.
 
 ### G93. Whoever falls is drawn in rapid jerks — open (second round)
 
@@ -1569,7 +1590,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   and does not go down with it.
 - **Fix wanted:** what is joined stands level, whoever let the water in. To be solved with G89 (a lake beside a lake), where the same is wanted.
 
-### G95. The stump of a felled oak says "waits: unsupported attachment" — open (second round, small)
+### G95. The stump of a felled oak says "waits: unsupported attachment" — fixed 2026-12-30
 
 - **Step:** 7.7. **Seen:** 2026-12-29, picture `1798547187.png`: at 170.2 s "oak stump, waits: unsupported attachment", a second later "something is in its way (occupied)", which is right: the felled crown lies on it.
 - **Expected:** words that say what is the matter (as G27 and G30 wanted of theirs).
@@ -1578,8 +1599,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** say it for whoever plays, by name: "waits: Growing oak lies on it"; and look through all the reasons for growth to wait at once, not this one alone.
 - **Seen again:** 2026-12-29, step 12.2, `target/hand/keep/r2-g95-willow.png`: the willow's stump "stopped: unsupported attachment" as long as the felled tree lay with its sawn end on it
   (it `rests_on` the stump); with the tree carried away it said "nothing is in its way now". So plain words would be "the felled tree still lies on it".
+- **Fixed:** "waits: Growing oak lies on it". Every reason growth has to wait is told by the names of things (`assemblies`, `plan_lift`, `plan_growth`, `engine/src/live/growth.rs`): what lies on it, is fixed to it, was
+  cut, is another's, has no free way up; that its roots are not in the ground, or it is locked. Tests: `engine/tests/trials.rs`, `growth.rs`.
 
-### G96. The deck of a felled oak stays in the air on the side of its bough, held by nothing — open (second round)
+### G96. The deck of a felled oak stays in the air on the side of its bough, held by nothing — fixed 2026-12-30
 
 - **Step:** 8.4. **Seen:** 2026-12-29 by the user, picture `1798547755.png` (`target/hand/keep/r2-g96-deck.png`): "the deck stayed attached, the rest came down". `target/hand/fix8.jsonl`, seq 11628.
 - **Expected:** by the list, that oak, deck, rope and house all come down. The oak did (G33 is mended), rope and house lie on the lawn.
@@ -1596,6 +1619,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 
 - **Not a finding, decided by the user (2026-12-30):** soil put on a door with the shovel stays on it as a lump (`fix5.jsonl`, seq 22238 and 22394, undone). Not to be
   mended, since `B` goes from players (I4).
+- **The cause of (2), traced:** the deck's flat underside stood against the bough's sawn end, and the points of it just over that end's rim counted as standing on the rim. They were over its middle, so it was taken for hung up
+  by them and at rest.
+- **Fixed:** (1) a mount goes with the piece that keeps its place, whichever end is cut (`on_cut(OnCut::Anchor)` in `elements/branch-platform`, rebuilt; `carry_declared_through_cut`), and stays as that piece falls
+  (`bring_down`), unless the ground is where it would be: then it comes off. The bough sawn off takes it along; untied, it falls. A growing stump that keeps a deck and was cut waits, and says so. (2) A thing stands on
+  something only where, let down, it comes into it on a face that level (`comes_in`, `engine/src/live/relations.rs`): just over the rim of an upright face it does not. (3) What lies against faces on one side of it only is not wedged: it goes off them and falls (`away_from`, `slide_off_snag`,
+  `falls.rs`); so does what is stopped as it tips by something no farther out than its own weight. The laws ask by the same fall, so they see it too.
+  Test: `what_is_on_what_is_felled_goes_with_it_or_comes_down` (`engine/tests/holds.rs`): the deck, rope and house on every body with an anchor, felled eight ways, untied, and the bough sawn off.
 
 ### G97. Black spots at the foot of a wall that stands flush in the hole dug for it — open (second round), only looks
 

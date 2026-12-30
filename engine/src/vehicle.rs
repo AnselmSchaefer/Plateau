@@ -194,6 +194,11 @@ impl Build {
         Build { mass: total, com, inertia, ..self.clone() }
     }
 
+    /// Which of its blades' discs the point `i`, one of them, is of.
+    pub fn disc_of(&self, i: usize) -> usize {
+        (i - self.blade_points().start) / DISC_POINTS
+    }
+
     /// Which of `points` are its blades'.
     pub fn blade_points(&self) -> std::ops::Range<usize> {
         let end = self.points.len() - self.riders;

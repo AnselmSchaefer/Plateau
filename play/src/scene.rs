@@ -86,9 +86,58 @@ struct Hanging {
     made: PlacementTransform,
     mesh: Handle<Mesh>,
     drawn: Option<PlacementTransform>,
-    /// The ground it may lie on: of which of the world's revisions, looked for when.
+    under: Under,
+}
+
+/// What hangs whole and is moved by its script (a lantern's head): where it hangs from in its mesh, itself, and
+/// how it was last seen to lie on what is under it (`Hung::laid`), its element standing so.
+struct Head {
+    at: Vec3,
+    hung: [Hung; 1],
+    under: Under,
+    drawn: Option<PlacementTransform>,
+    laid: Option<([f32; 4], f32)>,
+}
+
+/// The ground what hangs may lie on: of which of the world's revisions, looked for when.
+struct Under {
     ground: Option<(Ground, u64)>,
     looked: f64,
+}
+
+impl Default for Under {
+    fn default() -> Under {
+        Under { ground: None, looked: f64::NEG_INFINITY }
+    }
+}
+
+impl Under {
+    fn ground(&self) -> Option<&Ground> {
+        self.ground.as_ref().map(|(g, _)| g)
+    }
+
+    /// Looks for it under `hung` of the element `owner`, drawn `at` and standing as `stands`, if it is not
+    /// known as the world is at `now`: one thing's a frame (`turn`). Whether it is another than it was.
+    fn look(&mut self, world: &mut World, owner: u32, hung: &[Hung], at: PlacementTransform, stands: PlacementTransform, now: f64, turn: &mut bool) -> bool {
+        let revision = world.composed().revision();
+        let covered = |g: &Ground| hanging::reach(hung, at).is_none_or(|(lo, hi)| g.covers(lo, hi));
+        let known = self.ground.as_ref().is_some_and(|(g, of)| *of == revision && covered(g));
+        if known || !*turn || now - self.looked < GROUND_AGAIN {
+            return false;
+        }
+        *turn = false;
+        self.looked = now;
+        let found = world.ground_under(owner, hung, &[at, stands]);
+        let again = found.as_ref() != self.ground();
+        self.ground = found.map(|g| (g, revision));
+        again
+    }
+}
+
+/// Whether what hangs on an element that was drawn as `was` hangs otherwise now it is drawn `at`.
+fn hangs_otherwise(was: PlacementTransform, at: PlacementTransform, over_ground: bool) -> bool {
+    let off = (0..3).map(|a| (was.pos[a] - at.pos[a]).powi(2)).sum::<f32>().sqrt();
+    hanging::otherwise(was.rot, at.rot) || was.scale != at.scale || (over_ground && off > 0.01 * at.scale)
 }
 
 /// How often at most, in seconds, the ground beneath what hangs is looked for again as the world is
@@ -132,10 +181,9 @@ pub struct SceneVisuals {
     layer_meshes: HashMap<u32, Vec<Option<LayerMesh>>>,
     layer_entities: HashMap<u32, Vec<Entity>>,
     layer_triangles: HashMap<u32, usize>,
-    /// What hangs of each layer; and from where each of its meshes that is moved and hangs (a
-    /// lantern's head) does, by the mesh.
+    /// What hangs of each layer; and each of its meshes that is moved and hangs (a lantern's head), by the mesh.
     hanging: HashMap<u32, Hanging>,
-    heads: HashMap<(u32, u32), Vec3>,
+    heads: HashMap<(u32, u32), Head>,
     /// How each oar with something in its way is turned about its oarlock (`World::oars_aside`).
     pub oars: std::collections::BTreeMap<(u32, u32), [f32; 4]>,
     /// Optional rigid relocation `(baked_tf, current_tf)` for placed static layers so bobbing,
@@ -688,11 +736,12 @@ pub fn spawn_layer(
                     ))
                     .id(),
             );
-            visuals.hanging.insert(owner, Hanging { hung, sides: None, made, mesh, drawn: None, ground: None, looked: f64::NEG_INFINITY });
+            visuals.hanging.insert(owner, Hanging { hung, sides: None, made, mesh, drawn: None, under: Under::default() });
         }
-        for (k, m) in without.meshes.iter().enumerate() {
-            if let Some(at) = hanging::hangs(m) {
-                visuals.heads.insert((owner, k as u32), Vec3::from_array(at));
+        for inst in without.instances.iter().filter(|i| i.id != 0) {
+            let Some(mesh) = without.meshes.get(inst.mesh as usize) else { continue };
+            if let (Some(at), Some(hung)) = (hanging::hangs(mesh), Hung::whole(mesh, inst, made)) {
+                visuals.heads.insert((owner, inst.mesh), Head { at: Vec3::from_array(at), hung: [hung], under: Under::default(), drawn: None, laid: None });
             }
         }
         &without
@@ -924,13 +973,15 @@ pub fn sync(
         if let Some(turn) = visuals.oars.get(&key) {
             q = Quat::from_array(*turn) * q;
         }
-        // What hangs is turned back upright about where it hangs from, however its element is tipped.
-        if let Some(at) = visuals.heads.get(&(di.owner, drawn.mesh))
+        // What hangs is turned back upright about where it hangs from, however its element is tipped; and lies on
+        // what is under it, where that is nearer than it is long.
+        if let Some(head) = visuals.heads.get(&(di.owner, drawn.mesh))
             && let Some(stands) = shift.map(|s| s.drawn).or_else(|| visuals.moved(di.owner).map(|m| m.1)).or_else(|| world.layer_at(di.owner))
         {
-            let right = unit(hanging::righted(stands.rot));
-            let off = q * (*at * Vec3::from_array(drawn.scale));
-            let to = off - right * off;
+            let (laid, up) = head.laid.map_or((Quat::IDENTITY, 0.0), |(turn, up)| (Quat::from_array(turn), up));
+            let right = laid * unit(hanging::righted(stands.rot));
+            let off = q * (head.at * Vec3::from_array(drawn.scale));
+            let to = off - right * off + Vec3::Y * up;
             p = [p[0] + f64::from(to.x), p[1] + f64::from(to.y), p[2] + f64::from(to.z)];
             q = right * q;
         }
@@ -1028,30 +1079,28 @@ pub fn hang(
     let visuals = &mut *visuals;
     let (now, origin, scale) = (time.elapsed_secs_f64(), player.origin, f64::from(crate::DRAWN_AS / player.body.size));
     let eye = player.eye.unwrap_or(player.body.eye());
-    let revision = world.composed().revision();
-    let mut looked = false;
+    // One thing's ground a frame: in a wood, each in its turn.
+    let mut turn = true;
+    let near = |at: PlacementTransform| (0..3).map(|a| (f64::from(at.pos[a]) - eye[a]).powi(2)).sum::<f64>().sqrt() < GROUND_WITHIN;
+    let mut heads = std::mem::take(&mut visuals.heads);
+    for (&(owner, _), head) in heads.iter_mut() {
+        let Some(stands) = visuals.moved(owner).map(|m| m.1).or_else(|| world.scene.layer_at(owner)) else { continue };
+        let at = visuals.shift(owner).map_or(stands, |s| s.drawn);
+        let again = near(at) && head.under.look(world, owner, &head.hung, at, stands, now, &mut turn);
+        if again || head.drawn.is_none_or(|was| hangs_otherwise(was, at, head.under.ground.is_some())) {
+            head.laid = head.under.ground().and_then(|g| head.hung[0].laid(at, g));
+            head.drawn = Some(at);
+        }
+    }
+    visuals.heads = heads;
     for (h, mut tf) in hanging_q.iter_mut() {
         let Some(mut hangs) = visuals.hanging.remove(&h.owner) else { continue };
         let stands = visuals.moved(h.owner).map_or(hangs.made, |m| m.1);
         let at = visuals.shift(h.owner).map_or(stands, |s| s.drawn);
-        let near = (0..3).map(|a| (f64::from(at.pos[a]) - eye[a]).powi(2)).sum::<f64>().sqrt() < GROUND_WITHIN;
-        let covered = |g: &Ground, tf| hanging::reach(&hangs.hung, tf).is_none_or(|(lo, hi)| g.covers(lo, hi));
-        let stale = hangs.ground.as_ref().is_none_or(|(g, of)| *of != revision || !covered(g, at));
-        let mut again = false;
-        if near && stale && !looked && now - hangs.looked >= GROUND_AGAIN {
-            // One thing's a frame: in a wood, each in its turn.
-            looked = true;
-            hangs.looked = now;
-            let found = world.ground_under(h.owner, &hangs.hung, &[at, stands]);
-            again = found.as_ref() != hangs.ground.as_ref().map(|(g, _)| g);
-            hangs.ground = found.map(|g| (g, revision));
-        }
-        let moved = |was: PlacementTransform| {
-            let off = (0..3).map(|a| (was.pos[a] - at.pos[a]).powi(2)).sum::<f32>().sqrt();
-            hanging::otherwise(was.rot, at.rot) || was.scale != at.scale || (hangs.ground.is_some() && off > 0.01 * at.scale)
-        };
+        let again = near(at) && hangs.under.look(world, h.owner, &hangs.hung, at, stands, now, &mut turn);
+        let moved = |was: PlacementTransform| hangs_otherwise(was, at, hangs.under.ground.is_some());
         if again || hangs.drawn.is_none_or(moved) {
-            let made = hanging::shown(&hangs.hung, at, hangs.ground.as_ref().map(|(g, _)| g));
+            let made = hanging::shown(&hangs.hung, at, hangs.under.ground());
             let sides = hangs.sides.get_or_insert_with(|| Sides::of(&made));
             let mut acc = BatchAccum::default();
             acc.push_instance(&made, sides, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);

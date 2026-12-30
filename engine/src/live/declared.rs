@@ -17,6 +17,7 @@
 
 use super::action::{Actor, Outcome};
 use super::{World, WorldAction};
+use crate::compose::PlacementTransform;
 use crate::cut::ClipPlane;
 use crate::graph::{Kind, MOST_DECLARED, MOST_DECLARED_AN_END, Node, OnCut, Relation, Values};
 use crate::rules::Action as Rule;
@@ -297,7 +298,8 @@ impl World {
     /// the piece holding its anchor on that end keeps it (`holder`: the place among `pieces` of the
     /// one holding a point of the original's own frame: by its clips for a cut, by its cells for a
     /// masked split), or it ends. One the cut would break a law of is not carried.
-    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[u32], holder: &dyn Fn([f32; 3]) -> Option<usize>) {
+    /// The original stood at `tf`.
+    pub(super) fn carry_declared_through_cut(&mut self, original: u32, tf: PlacementTransform, taken: &[Relation], pieces: &[u32], holder: &dyn Fn([f32; 3]) -> Option<usize>) {
         let node = Node::Element(original);
         for r in taken {
             let Some(d) = self.graph.declaration(r.kind).copied() else { continue };
@@ -316,7 +318,10 @@ impl World {
                 OnCut::Each => pieces.to_vec(),
                 OnCut::Anchor => {
                     let v = r.data.declared();
-                    let anchor = if is_from { v.from_at } else { v.to_at };
+                    let given = if is_from { v.from_at } else { v.to_at };
+                    // What is mounted at one of a body's anchors (it has its number) has its own middle there.
+                    let mounted = || if is_from { Some([0.0; 3]) } else { self.find(r.from.clone().element()?).map(|rider| tf.world_to_local_point(rider.pos)) };
+                    let anchor = if d.mounts_at_anchor() { mounted() } else { given };
                     anchor.and_then(holder).and_then(|k| pieces.get(k).copied()).into_iter().collect()
                 }
             };

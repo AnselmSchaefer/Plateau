@@ -197,12 +197,12 @@ fn the_world_caps_every_tile() {
     let [mut ann, _, mut cal] = three(&mut world);
     let lawn = ann.feet[1] as f32;
     refused(&mut world, CAL, &mut cal, dig([42.0, lawn, 54.0]), "this world");
-    done(&mut world, CAL, &mut cal, place([42.0, lawn + 0.3, 54.0]));
+    done(&mut world, CAL, &mut cal, place([42.0, lawn + 0.3, 52.0]));
     refused(&mut world, CAL, &mut cal, rule(RuleChange::Visitors(RolePolicy::builder())), "caps every tile");
     refused(&mut world, CAL, &mut cal, role("builder", Some(RolePolicy::full())), "caps every tile");
     done(&mut world, CAL, &mut cal, role("builder", Some(RolePolicy { place_max: Some(Size::Person), ..RolePolicy::floor() })));
     done(&mut world, CAL, &mut cal, member("builder", ANN, true));
-    done(&mut world, ANN, &mut ann, place([38.0, lawn + 0.3, 54.0]));
+    done(&mut world, ANN, &mut ann, place([38.0, lawn + 0.3, 52.0]));
 }
 
 /// ann locks her log in a public garden: no one else carries, cuts, shoves, carves or takes it

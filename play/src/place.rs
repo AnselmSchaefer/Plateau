@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::input::keyboard::Key;
@@ -25,7 +26,7 @@ use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransfor
 use plateau_engine::gallery::{self, Gallery, Kind, Row, names, terms};
 use plateau_engine::graph::Opening;
 use plateau_engine::live::World;
-use plateau_engine::live::feet::Feet;
+use plateau_engine::live::feet::New;
 use plateau_engine::site::SiteContext;
 use plateau_engine::{ElementBounds, Region, SIZES};
 
@@ -75,10 +76,10 @@ pub struct PlaceMode {
     pub yaw: f32,
     pub scale_mult: f32,
     pub aim: Option<([f64; 3], [f32; 3])>,
-    /// How what is selected stands where it is aimed (`World::stand`, G11), and what that was asked
-    /// of; and the feet it stands on, of what.
-    stands: Option<(Stood, Option<PlacementTransform>)>,
-    feet: Option<((String, u64), Option<Feet>)>,
+    /// How what is selected comes to be where it is aimed, or why it may not be there (`World::place_for`, G11,
+    /// G91), what that was asked of, and when it is asked again; and what is asked of it, of what.
+    stands: Option<(Stood, Result<PlacementTransform, String>, Instant)>,
+    new: Option<((String, u64), New)>,
     pub fitted: Option<FittedSnap>,
     pub last_site: Option<SiteContext>,
     /// Where the Gallery is looked in (the world's root).
@@ -96,6 +97,10 @@ pub struct PlaceMode {
     /// that was asked for: the element, the turn, the seed, the world's own limit.
     pub most: Option<(Asked, Option<f32>)>,
 }
+
+/// How often at most it is asked whether what is selected may be placed where it is aimed: and no more than a
+/// tenth of the time.
+const ASKED_AGAIN: Duration = Duration::from_millis(60);
 
 /// The element, where it is aimed, its turn, and its scale.
 type Stood = (String, [f64; 3], f32, f32);
@@ -119,7 +124,7 @@ impl PlaceMode {
             scale_mult: 1.0,
             aim: None,
             stands: None,
-            feet: None,
+            new: None,
             fitted: None,
             last_site: None,
             root: world.root.clone(),
@@ -169,8 +174,7 @@ impl PlaceMode {
         self.lacks = found.first().map(|(_, lacks)| lacks.clone()).unwrap_or_default();
         self.found = found.into_iter().map(|(m, _)| m).collect();
         if let Some(i) = self.found.first().and_then(|m| self.palette.iter().position(|e| &e.module == m)) {
-            self.selected = i;
-            self.fitted = None;
+            self.select(i);
         }
         self.found.len()
     }
@@ -219,9 +223,9 @@ impl PlaceMode {
         self.selected = prev_mod.and_then(|m| self.palette.iter().position(|e| e.module == m)).unwrap_or(0);
         self.fitted = None;
         let searched = self.searched.clone();
-        let selected = self.selected;
+        let (selected, scale) = (self.selected, self.scale_mult);
         self.search(&searched);
-        self.selected = selected;
+        (self.selected, self.scale_mult) = (selected, scale);
         self.palette.len()
     }
 
@@ -229,37 +233,65 @@ impl PlaceMode {
         self.palette.get(self.selected)
     }
 
-    /// What is about to be placed, and where: fitted, or where it is aimed.
+    /// What is about to be placed, and where: fitted, or where it is aimed, turned as it would stand there.
     pub fn aimed(&self, player_size: f32) -> Option<(&Arc<CompiledElement>, PlacementTransform)> {
         let elem = self.current()?;
         let transform = match self.fitted.as_ref().filter(|s| s.module == elem.module) {
             Some(snap) => snap.transform,
             None => {
                 let (at, scale) = (self.aim?.0, self.placement_scale(player_size));
-                let stands = self.stands.as_ref().filter(|((module, p, yaw, s), _)| (module, p, yaw, s) == (&elem.module, &at, &self.yaw, &scale));
-                stands.and_then(|(_, tf)| *tf).unwrap_or_else(|| PlacementTransform::with_rot(at.map(|c| c as f32), euler_quat(self.yaw, 0.0, 0.0), scale))
+                let as_aimed = PlacementTransform::with_rot(at.map(|c| c as f32), euler_quat(self.yaw, 0.0, 0.0), scale);
+                match self.asked(player_size) {
+                    Some(((_, was, yaw, s), Ok(tf))) => {
+                        // Asked a moment ago, a little aside: it goes with the aim.
+                        let by = [0, 1, 2].map(|a| (at[a] - was[a]) as f32);
+                        if (*yaw, *s) == (self.yaw, scale) { PlacementTransform { pos: [0, 1, 2].map(|a| tf.pos[a] + by[a]), ..*tf } } else { as_aimed }
+                    }
+                    _ => as_aimed,
+                }
             }
         };
         Some((elem, transform))
     }
 
-    /// Asks `world` how what is selected stands where it is aimed, if that is not known yet: what is
-    /// loose is put on its feet there, turned as the ground under them slopes.
-    pub fn ask_stand(&mut self, world: &mut World, player_size: f32) {
-        let (Some(elem), Some((at, normal))) = (self.current().cloned(), self.aim) else { return };
+    /// What was last answered of what is selected, if it was about where it is aimed.
+    fn asked(&self, player_size: f32) -> Option<(&Stood, &Result<PlacementTransform, String>)> {
+        let (module, (at, _)) = (&self.current()?.module, self.aim?);
+        let (stood, answer, _) = self.stands.as_ref()?;
+        let near = (0..3).all(|a| (stood.1[a] - at[a]).abs() < 0.1 * f64::from(player_size));
+        (stood.0 == *module && near).then_some((stood, answer))
+    }
+
+    /// Why what is selected may not be placed where it is aimed: it would fall over there, or has no room.
+    pub fn why_not(&self, player_size: f32) -> Option<&str> {
+        let snapped = self.current().is_some_and(|e| self.fitted.as_ref().is_some_and(|s| s.module == e.module));
+        self.asked(player_size).filter(|_| !snapped)?.1.as_ref().err().map(String::as_str)
+    }
+
+    /// Asks `world` how what is selected comes to be where it is aimed, if that is not known yet: what is loose is
+    /// put on its feet there, turned as the ground under them slopes, and all of it needs room. `now`: before it
+    /// is placed, however lately it was asked.
+    pub fn ask_stand(&mut self, world: &mut World, player_size: f32, now: bool) {
+        let (Some(elem), Some((at, _))) = (self.current().cloned(), self.aim) else { return };
+        // What opens the ground has its own place found for it, and a landform is ground.
+        if elem.is_sdf() || self.fitted.as_ref().is_some_and(|s| s.module == elem.module) {
+            self.stands = None;
+            return;
+        }
         let of = (elem.module.clone(), world.next_seed());
-        if self.feet.as_ref().is_none_or(|(f, _)| *f != of) {
-            self.feet = Some((of, Feet::of(&elem, world.next_seed(), &[]).unwrap_or_default()));
+        if self.new.as_ref().is_none_or(|(n, _)| *n != of) {
+            self.new = Some((of, New::of(&elem, world.next_seed(), &[]).unwrap_or_default()));
         }
         let scale = self.placement_scale(player_size);
         let asked = (elem.module.clone(), at, self.yaw, scale);
-        if self.stands.as_ref().is_some_and(|(a, _)| *a == asked) {
+        // The world may have changed under it meanwhile.
+        if self.stands.as_ref().is_some_and(|(a, _, again)| !now && Instant::now() < if *a == asked { *again + 10 * ASKED_AGAIN } else { *again }) {
             return;
         }
-        // Aimed at a wall, it goes where it is aimed.
-        let feet = self.feet.as_ref().and_then(|(_, f)| f.as_ref()).filter(|_| normal[1] > 0.5);
-        let tf = feet.and_then(|f| world.stand(f, at.map(|c| c as f32), self.yaw, scale, player_size));
-        self.stands = Some((asked, tf));
+        let began = Instant::now();
+        let new = self.new.as_ref().map(|(_, n)| n).expect("made above");
+        let answer = world.place_for(new, at.map(|c| c as f32), self.yaw, scale, player_size);
+        self.stands = Some((asked, answer, Instant::now() + (10 * began.elapsed()).max(ASKED_AGAIN)));
     }
 
     /// What is given to what is aimed, to fit where it is snapped; else nothing.
@@ -272,12 +304,20 @@ impl PlaceMode {
         let found: Vec<usize> = self.found.iter().filter_map(|m| self.palette.iter().position(|e| &e.module == m)).collect();
         if !found.is_empty() {
             let at = found.iter().position(|&i| i == self.selected).map_or(0, |k| (k + 1) % found.len());
-            self.selected = found[at];
-            self.fitted = None;
+            self.select(found[at]);
         } else if !self.palette.is_empty() {
-            self.selected = (self.selected + 1) % self.palette.len();
-            self.fitted = None;
+            self.select((self.selected + 1) % self.palette.len());
         }
+    }
+
+    /// Selects the palette's `i`th, at its own size: not the scale the wheel gave the one before (a small lake's
+    /// was an oak's too; hand test, G88).
+    fn select(&mut self, i: usize) {
+        if self.selected != i {
+            self.scale_mult = 1.0;
+        }
+        self.selected = i;
+        self.fitted = None;
     }
 
     /// Turned by `by`: about the anchor it is mounted at, if it is; what is fitted to an opening or a
@@ -514,7 +554,9 @@ pub fn place_ghost(
     } else {
         place.aimed(player.body.size).filter(|_| place.active).map(|(elem, stf)| {
             let snapped = place.fitted.as_ref().is_some_and(|s| s.module == elem.module);
-            let tint = if snapped {
+            let tint = if place.why_not(player.body.size).is_some() {
+                crate::carry::NO_ROOM
+            } else if snapped {
                 (Color::srgba(0.98, 0.84, 0.42, 0.44), LinearRgba::rgb(0.36, 0.26, 0.06))
             } else if elem.is_sdf() {
                 (Color::srgba(0.55, 0.85, 0.95, 0.36), LinearRgba::rgb(0.14, 0.30, 0.42))
@@ -560,7 +602,7 @@ mod tests {
             scale_mult: 1.0,
             aim: None,
             stands: None,
-            feet: None,
+            new: None,
             fitted: None,
             last_site: None,
             root: PathBuf::new(),
@@ -610,7 +652,7 @@ mod tests {
     fn a_snap_is_turned_about_its_anchor_and_let_go_of_once_placed() {
         let snap = |turns| FittedSnap { module: "m".into(), transform: PlacementTransform::new([1.0, 2.0, 3.0], 0.0, 0.5), summary: String::new(), opening: None, params: vec![], turns };
         let mut pm = PlaceMode {
-            active: true, palette: Vec::new(), selected: 0, extra_paths: Vec::new(), yaw: 0.0, scale_mult: 1.0, aim: None, stands: None, feet: None, fitted: Some(snap(true)), last_site: None,
+            active: true, palette: Vec::new(), selected: 0, extra_paths: Vec::new(), yaw: 0.0, scale_mult: 1.0, aim: None, stands: None, new: None, fitted: Some(snap(true)), last_site: None,
             root: PathBuf::new(), rows: None, typing: None, searched: String::new(), found: Vec::new(), lacks: Vec::new(), most: None,
         };
         (0..2).for_each(|_| pm.turn(15f32.to_radians()));
@@ -672,7 +714,7 @@ mod tests {
             extra_paths: Vec::new(),
             yaw: 0.0,
             scale_mult: 1.0,
-            aim: None, stands: None, feet: None,
+            aim: None, stands: None, new: None,
             fitted: None,
             last_site: None,
             root: dir,

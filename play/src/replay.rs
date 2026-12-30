@@ -154,12 +154,12 @@ fn the_window_is_each_player_of_a_recording_with_their_own_character() {
     for line in &log {
         follow(&world, &mut body, line);
         world.apply(Actor { id: &line.player.id, body: &mut body }, line.action.clone());
-        if line.seq == 15 {
+        if line.seq == 17 {
             assert_eq!((body.size, of(&body)), (0.017, pace(&world, "bea")));
         }
     }
     // Its last lines are the clock's: the view stays at the bench ann cut.
-    let bench = &log[19].player;
+    let bench = &log[21].player;
     assert_eq!((body.feet, body.size, body.yaw), (bench.feet, bench.size, bench.yaw));
     // The window's from here on: the Strong Person's pace and breadth, not the Nimble Tiny's.
     assert_eq!(of(&body), pace(&world, "ann"));
