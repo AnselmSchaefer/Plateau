@@ -234,6 +234,8 @@ pub(super) struct Cells {
     inside: Vec<f32>,
 }
 
+/// The most points of each thing fastened to a falling body.
+const TIED_POINTS: usize = 256;
 /// The most points a falling body is asked about by.
 const BODY_POINTS: usize = 1536;
 
@@ -472,15 +474,17 @@ impl World {
     /// own bough does (played by hand, 2026-12-24: an oak stood on its cut, held by the deck of 44 g
     /// that lay on it).
     fn falls_with(&self, falling: &mut Falling, id: u32) {
-        let mut next = vec![id];
+        let mut next = vec![if falling.elements.is_empty() { id } else { self.bears_it(id) }];
         while let Some(id) = next.pop() {
             if falling.elements.contains(&id) {
                 continue;
             }
             falling.elements.push(id);
             let on_it: BTreeSet<u32> = self.graph.into_node(&Node::Element(id)).filter(|r| self.graph.holds_up(r.kind)).filter_map(|r| r.from.element()).collect();
-            let mounted = |d: u32| self.graph.out_of(&Node::Element(d)).any(|r| r.to == Node::Element(id) && self.graph.mounts(r.kind));
-            next.extend(on_it.into_iter().filter(|&d| self.footing(d) == Some(Footing::Loose) && (mounted(d) || !self.borne_without(&Node::Element(d), &falling.elements))));
+            // What is fastened to another goes as that does.
+            let tied = |d: u32| self.graph.fastened_to(d).contains(&Node::Element(id));
+            let on_it: BTreeSet<u32> = on_it.into_iter().map(|d| if tied(d) { d } else { self.bears_it(d) }).collect();
+            next.extend(on_it.into_iter().filter(|&d| self.footing(d) == Some(Footing::Loose) && (tied(d) || !self.borne_without(&Node::Element(d), &falling.elements))));
         }
         falling.aboard = self
             .players
@@ -488,6 +492,34 @@ impl World {
             .filter(|(_, b)| matches!(self.standing_on(b.feet, b.size), Some(super::Mover::Element(on)) if falling.elements.contains(&on)))
             .map(|(p, _)| p.clone())
             .collect();
+    }
+
+    /// The loose element the element `id` is fastened to, or what that is fastened to, and so on; else itself.
+    fn bears_it(&self, id: u32) -> u32 {
+        let on = |id: u32| self.graph.fastened_to(id).into_iter().filter_map(Node::element).find(|&on| self.footing(on) == Some(Footing::Loose));
+        let (mut body, mut seen) = (id, BTreeSet::from([id]));
+        while let Some(next) = on(body).filter(|&next| seen.insert(next)) {
+            body = next;
+        }
+        body
+    }
+
+    /// Adds to a body (`local`, its balls `radii`, its middle `com`, in the frame `tf`, `mass` heavy) what is `tied`
+    /// to it.
+    fn with_tied(&mut self, tied: &[u32], tf: PlacementTransform, mass: f32, local: &mut Vec<[f32; 3]>, radii: &mut Vec<f32>, com: &mut [f32; 3]) {
+        let mut all = mass;
+        for &e in tied {
+            let (Some(at), Some(phys), Some((pts, r))) = (self.find(e).map(|p| p.transform()), self.physics_of(e), self.balls_of(e)) else { continue };
+            let here = |p: [f32; 3]| tf.world_to_local_point(at.local_to_world_point(p));
+            let (_, mid) = self.solid_and_com(e, &pts);
+            let (mid, m) = (here(mid), phys.world_mass_kg);
+            all += m;
+            let share = m / all.most(1e-9);
+            *com = [0, 1, 2].map(|a| com[a] + (mid[a] - com[a]) * share);
+            let step = pts.len().div_ceil(TIED_POINTS).max(1);
+            local.extend(pts.iter().step_by(step).map(|&p| here(p)));
+            radii.extend(r.iter().step_by(step));
+        }
     }
 
     /// What rests on `player`'s body.
@@ -1841,7 +1873,7 @@ impl World {
         let size = span.clamp(SMALLEST, LARGEST);
         let cells = self.cells_of(id);
         // Its body as balls on its surface (its carving, too); else its meshes' points.
-        let (local, radii) = match &cells {
+        let (mut local, mut radii) = match &cells {
             Some(c) if !c.solid.is_empty() => c.body(),
             _ => {
                 let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
@@ -1852,11 +1884,23 @@ impl World {
         if local.is_empty() {
             return Ok(Fell::NOT);
         }
-        let (solid, com_local) = self.solid_and_com(id, &local);
+        let (solid, mut com_local) = self.solid_and_com(id, &local);
         let mut falling = Falling::default();
         self.falls_with(&mut falling, id);
+        // What is fastened to it is of its body as it falls: it comes to lie on that, too.
+        let tied: Vec<u32> = self.graph.tied_to(id).into_iter().filter(|e| falling.elements.contains(e)).collect();
+        self.with_tied(&tied, start, phys.world_mass_kg, &mut local, &mut radii, &mut com_local);
         // Fixed to what stands without it, it hangs there.
         if self.graph.fastened_to(id).iter().any(|on| self.borne_without(on, &falling.elements)) {
+            return Ok(Fell::NOT);
+        }
+        // Nor does it fall by itself, but what it is fastened to does, and it with that.
+        let body = self.bears_it(id);
+        if body != id {
+            if self.find(id) != Some(&before) {
+                self.restore_placed(before);
+            }
+            self.pending.unsteady.insert(body);
             return Ok(Fell::NOT);
         }
         let (mut tf, mut pivot) = (start, None);
@@ -2063,7 +2107,7 @@ impl World {
         }
         // Standing by the reach of a fall, it does too, where it does not touch as closely as it lies.
         if rests && self.graph.supports_of(id).is_empty() && !self.floating.contains_key(&id) {
-            wedged.append(&mut stood);
+            wedged.extend(stood.iter().cloned());
         }
         for on in wedged {
             self.relate(Relation::rests_on(id, on));
@@ -2077,6 +2121,12 @@ impl World {
         shown.push(Shown { id, with: None, from: start, to, pivot });
         self.fell(before, after, &path, guard)?;
         self.bring_down(id, start, to, &with, &path, pivot, fixed, shown, guard)?;
+        // What is fastened to it is there now, and it lies on that.
+        if !tied.is_empty() && self.settle_relations(id).is_empty() && rests && !self.floating.contains_key(&id) {
+            for on in stood {
+                self.relate(Relation::rests_on(id, on));
+            }
+        }
         // It goes on from where it has come to.
         if !rests {
             self.pending.unsteady.insert(id);
@@ -2113,32 +2163,49 @@ impl World {
     }
 
     /// What fell `with` the element `host` as it went from `start` to `end` along `path`: each as if it
-    /// were one with it. If something is in its way there (the ground the bough it lay on now lies on),
-    /// it comes out beside or above that, else it lands on top. Then it falls by itself.
+    /// were one with it. What is fastened to another of them, or to `host`, stays exactly where it is on that (`fixed`:
+    /// what fastened to `host`, that it moved has ended). If something is in the way of another there (the ground the
+    /// bough it lay on now lies on), it comes out beside or above that, else it lands on top. Then it falls by itself.
     #[allow(clippy::too_many_arguments)]
-    fn bring_down(&mut self, host: u32, start: PlacementTransform, end: PlacementTransform, with: &[u32], path: &[(PlacementTransform, f32)], pivot: Option<[f32; 3]>, fixed: Vec<Relation>, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<(), String> {
-        for (k, &id) in with.iter().enumerate() {
+    fn bring_down(&mut self, host: u32, start: PlacementTransform, end: PlacementTransform, with: &[u32], path: &[(PlacementTransform, f32)], pivot: Option<[f32; 3]>, mut fixed: Vec<Relation>, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<(), String> {
+        for &id in with {
+            fixed.extend(self.graph.into_node(&Node::Element(id)).filter(|r| r.kind == Kind::AttachedTo || self.graph.mounts(r.kind)));
+        }
+        // How each has moved; what one is fastened to before it, and all that is first of what lay about there.
+        let mut moved = BTreeMap::from([(host, (start, end))]);
+        let on = |id: u32| fixed.iter().find(|r| r.from == Node::Element(id)).and_then(|r| r.to.clone().element()).filter(|to| *to == host || with.contains(to));
+        let mut order: Vec<u32> = Vec::new();
+        for root in std::iter::once(host).chain(with.iter().copied().filter(|&id| on(id).is_none())) {
+            let mut next = vec![root];
+            while let Some(id) = next.pop() {
+                if id != host {
+                    order.push(id);
+                }
+                next.extend(with.iter().rev().copied().filter(|&e| on(e) == Some(id)));
+            }
+        }
+        for (k, &id) in order.iter().enumerate() {
             let Some(before) = self.find(id).cloned() else { continue };
             self.may_be_undermined(id, guard)?;
             let was = before.transform();
-            let carried = |to: PlacementTransform| {
-                let turn = quat_normalize(quat_mul(to.rot, quat_conj(start.rot)));
-                let arm = quat_rotate(turn, sub(was.pos, start.pos));
+            let going = |from: PlacementTransform, to: PlacementTransform| {
+                let turn = quat_normalize(quat_mul(to.rot, quat_conj(from.rot)));
+                let arm = quat_rotate(turn, sub(was.pos, from.pos));
                 PlacementTransform::with_rot([0, 1, 2].map(|a| to.pos[a] + arm[a]), quat_normalize(quat_mul(turn, was.rot)), was.scale)
             };
-            let goal = carried(end);
-            // Those that come after it are not there yet; and what it is fastened to is in its way nowhere.
-            let tied = fixed.iter().any(|r| r.from == Node::Element(id));
-            let gone: Vec<u32> = with[k + 1..].iter().copied().chain(tied.then_some(host)).collect();
-            let there = self.place_among(id, goal, &gone).ok().or_else(|| {
+            let goal = going(start, end);
+            let tied = on(id).and_then(|to| moved.get(&to)).map(|&(from, to)| going(from, to));
+            // Those that come after it are not there yet.
+            let there = tied.or_else(|| self.place_among(id, goal, &order[k + 1..]).ok()).or_else(|| {
                 let mut there = before.clone();
                 there.set_transform(goal);
                 let (lo, _) = self.placed_box(&there)?;
                 let (_, top) = self.world_box(host)?;
                 let over = PlacementTransform { pos: [goal.pos[0], goal.pos[1] + (top[1] - lo[1]).most(0.0), goal.pos[2]], ..goal };
-                self.place_among(id, over, &with[k + 1..]).ok()
+                self.place_among(id, over, &order[k + 1..]).ok()
             });
             let tf = there.unwrap_or(was);
+            moved.insert(id, (was, tf));
             self.shaken(id);
             let taken = self.with_carves_taken(&before);
             let after = { let mut a = taken; a.set_transform(tf); a };
@@ -2148,14 +2215,15 @@ impl World {
             self.pending.unsteady.insert(id);
             if tf != goal {
                 self.unrelate_moved(id);
-            } else {
+            }
+            if tied.is_some() {
                 for r in fixed.iter().filter(|r| r.from == Node::Element(id)) {
                     self.relate(r.clone());
                 }
             }
             self.settle_relations(id);
             let after = self.find(id).cloned().unwrap_or(before.clone());
-            let way: Vec<_> = path.iter().map(|&(p, pad)| (carried(p), pad)).chain([(after.transform(), 0.0)]).collect();
+            let way: Vec<_> = path.iter().map(|&(p, pad)| (going(start, p), pad)).chain([(after.transform(), 0.0)]).collect();
             shown.push(Shown { id, with: Some(host), from: was, to: after.transform(), pivot });
             self.fell(before, after, &way, guard)?;
         }

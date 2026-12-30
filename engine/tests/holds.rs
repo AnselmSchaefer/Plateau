@@ -516,11 +516,11 @@ fn what_is_sawn_through_the_middle_lies_where_it_stood() {
 }
 
 /// Everything that can be mounted at a body's anchor or laid on it, and that body felled eight ways (G96): each
-/// is fastened to the piece that keeps its place, or the ground bears it from below. Nothing hangs in the
-/// air, and the deck, really fastened, comes off with its bough or once it is untied.
+/// is borne from below, and the deck, really fastened, stays with the piece that keeps its place whichever way
+/// that falls: it comes off with its bough, or once it is untied. Nothing hangs in the air.
 #[test]
 fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
-    let (mut kept, mut came_off, mut bodies) = (0, 0, 0);
+    let (mut kept, mut bodies) = (0, 0);
     let names: Vec<_> = open().catalog.discover();
     let decks: Vec<_> = names.iter().filter(|e| e.kinds.iter().any(|k| k.mounts_at_anchor())).collect();
     for (host, stage) in names.iter().filter(|e| e.grows()).flat_map(|e| [1.0, 2.0].map(|stage| (e, stage))) {
@@ -553,12 +553,9 @@ fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
                     assert!(!hangs(&mut world, thing), "{k}: #{thing} hangs in the air at {:?}", world.find(thing).unwrap().transform());
                 }
                 let on = world.graph.fastened_to(id);
-                if on.is_empty() {
-                    came_off += 1;
-                    continue;
-                }
+                // Whichever way it falls, onto the deck too (hand test, round 2: it came off by which side was sawn).
                 kept += 1;
-                assert_eq!(on, [Node::Element(trunk)], "{k}");
+                assert_eq!(on, [Node::Element(trunk)], "{}, {k}", host.name);
                 let (deck_is, trunk_is) = (world.find(id).unwrap().transform(), world.find(trunk).unwrap().transform());
                 let (was, is) = (tree_was.world_to_local_point(deck_was.pos), trunk_is.world_to_local_point(deck_is.pos));
                 assert!((0..3).all(|a| (was[a] - is[a]).abs() < 1e-3), "{k}: from {was:?} to {is:?} on its bough");
@@ -580,6 +577,5 @@ fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
             world.restore(&grown).unwrap();
         }
     }
-    println!("{bodies} bodies: {kept} stayed mounted, {came_off} came off");
-    assert!(bodies > 0 && kept >= 4);
+    assert!(bodies > 0 && kept >= 8, "{bodies} bodies, {kept} felled");
 }

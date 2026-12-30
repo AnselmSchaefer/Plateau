@@ -609,11 +609,22 @@ impl World {
         found
     }
 
-    /// Writes what the element `id` rests on where it now is: its real contacts if it is loose,
-    /// nothing if it is rooted, afloat or ground. Returns what it rests on.
+    /// Writes what the element `id` rests on where it now is: its real contacts if it is loose, and those of what
+    /// is fastened to it (they are one body; it does not rest on that itself), nothing if it is rooted, afloat or
+    /// ground. Returns what it rests on.
     pub fn settle_relations(&mut self, id: u32) -> Vec<Node> {
         let Some(tf) = self.find(id).map(|pl| pl.transform()) else { return Vec::new() };
-        let supports = if self.footing(id) == Some(Footing::Loose) { self.contacts_at(id, tf) } else { Vec::new() };
+        let mut supports = if self.footing(id) == Some(Footing::Loose) { self.contacts_at(id, tf) } else { Vec::new() };
+        let tied = if self.footing(id) == Some(Footing::Loose) { self.graph.tied_to(id) } else { Vec::new() };
+        if !tied.is_empty() {
+            for &e in &tied {
+                let Some(at) = self.find(e).map(|pl| pl.transform()) else { continue };
+                supports.extend(self.contacts_at(e, at));
+            }
+            supports.retain(|on| on.clone().element().is_none_or(|on| on != id && !tied.contains(&on)));
+            supports.sort();
+            supports.dedup();
+        }
         self.rest_on(id, &supports);
         supports
     }

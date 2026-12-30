@@ -13,6 +13,9 @@ const MOST_PROBES: usize = 32;
 /// Bound both the authored offset and its reach after placement scaling.
 pub(crate) const PROBE_RADIUS: f32 = 4.0;
 
+/// What a module that finds its place taken is said to answer; the world knows by what (`World::reading`).
+pub const OCCUPIED: &str = "something is in its way";
+
 #[derive(Debug)]
 pub(crate) struct Probe {
     pub id: u16,
@@ -825,7 +828,7 @@ impl Bytes<'_> {
             ];
             // A player reads what they can do something about, its author the code.
             match *failures.get(code as usize).unwrap_or(&"invalid failure code") {
-                "occupied" => bail!("something is in its way (occupied)"),
+                "occupied" => bail!("{OCCUPIED}"),
                 "unavailable" => bail!("it cannot tell what is about it (unavailable)"),
                 "exhausted" => bail!("it has used up what it had (exhausted)"),
                 "forbidden" => bail!("it may not do that here (forbidden)"),

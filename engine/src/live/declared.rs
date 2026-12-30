@@ -283,11 +283,14 @@ impl World {
         refused
     }
 
-    /// What a declared relation that holds up began or ended may have shaken: its `from`.
+    /// What a declared relation that holds up began or ended may have shaken: its `from`; and its `to`, if that is
+    /// mounted on: it may have lain on what is fastened to it, or does now.
     fn shaken_by_declared(&mut self, rel: &Relation) {
-        if self.graph.holds_up(rel.kind)
-            && let Node::Element(id) = rel.from
-        {
+        if !self.graph.holds_up(rel.kind) {
+            return;
+        }
+        let on = self.graph.mounts(rel.kind).then_some(&rel.to);
+        for id in [Some(&rel.from), on].into_iter().flatten().filter_map(|n| n.clone().element()) {
             self.pending.mend.insert(id);
             self.pending.unsteady.insert(id);
         }

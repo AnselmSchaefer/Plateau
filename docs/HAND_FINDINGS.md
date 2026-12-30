@@ -1603,7 +1603,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** say it for whoever plays, by name: "waits: Growing oak lies on it"; and look through all the reasons for growth to wait at once, not this one alone.
 - **Seen again:** 2026-12-29, step 12.2, `target/hand/keep/r2-g95-willow.png`: the willow's stump "stopped: unsupported attachment" as long as the felled tree lay with its sawn end on it
   (it `rests_on` the stump); with the tree carried away it said "nothing is in its way now". So plain words would be "the felled tree still lies on it".
-- **Fixed:** "waits: Growing oak lies on it". Every reason growth has to wait is told by the names of things (`assemblies`, `plan_lift`, `plan_growth`, `engine/src/live/growth.rs`): what lies on it, is fixed to it, was
+- **Fixed:** "waits: Growing oak lies on it". And where a place it needs is taken: "Growing oak is where it will grow", or "the ground is" (was still "something is in its way (occupied)", seen again 2026-12-30). Every reason growth has to wait is told by the names of things (`assemblies`, `plan_lift`, `plan_growth`, `engine/src/live/growth.rs`): what lies on it, is fixed to it, was
   cut, is another's, has no free way up; that its roots are not in the ground, or it is locked. Tests: `engine/tests/trials.rs`, `growth.rs`.
 
 ### G96. The deck of a felled oak stays in the air on the side of its bough, held by nothing — fixed 2026-12-30
@@ -1626,10 +1626,15 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **The cause of (2), traced:** the deck's flat underside stood against the bough's sawn end, and the points of it just over that end's rim counted as standing on the rim. They were over its middle, so it was taken for hung up
   by them and at rest.
 - **Fixed:** (1) a mount goes with the piece that keeps its place, whichever end is cut (`on_cut(OnCut::Anchor)` in `elements/branch-platform`, rebuilt; `carry_declared_through_cut`), and stays as that piece falls
-  (`bring_down`), unless the ground is where it would be: then it comes off. The bough sawn off takes it along; untied, it falls. A growing stump that keeps a deck and was cut waits, and says so. (2) A thing stands on
+  (`bring_down`), whichever way that falls (see below). The bough sawn off takes it along; untied, it falls. A growing stump that keeps a deck and was cut waits, and says so. (2) A thing stands on
   something only where, let down, it comes into it on a face that level (`comes_in`, `engine/src/live/relations.rs`): just over the rim of an upright face it does not. (3) What lies against faces on one side of it only is not wedged: it goes off them and falls (`away_from`, `slide_off_snag`,
   `falls.rs`); so does what is stopped as it tips by something no farther out than its own weight. The laws ask by the same fall, so they see it too.
   Test: `what_is_on_what_is_felled_goes_with_it_or_comes_down` (`engine/tests/holds.rs`): the deck, rope and house on every body with an anchor, felled eight ways, untied, and the bough sawn off.
+- **Tried by hand again (2026-12-30, `target/hand/fixg8-oak.jsonl`, `fixg8-oak-2.jsonl`):** of five cuts the deck stayed on in three and came off in two (seq 764 and 4623), by which side was sawn: where the oak fell onto
+  the deck, its place came to be in the ground, and it was let go of. Against the user's decision above. **Fixed:** what is fastened to a thing is of its body as that falls (`with_tied`, `Graph::tied_to`), so the oak comes to lie on
+  its deck; the two rest on what either touches, and neither falls by itself (`bears_it`). Untied, the oak is asked again too. The test above now wants the deck on its piece in every one of the eight ways; the user's five cuts and 48 more, at four
+  heights and twelve sides, keep it as well.
+- **Seen beside it, open, small:** in one of these (seq 4623) the tiny house goes down close along the stump by 3 mm a settling and takes 122 of them, some two seconds. It comes to lie rightly.
 
 ### G97. Black spots at the foot of a wall that stands flush in the hole dug for it — open (second round), only looks
 

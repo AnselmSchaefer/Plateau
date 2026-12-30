@@ -1361,6 +1361,20 @@ impl Graph {
         self.out_of(&from).filter(|r| r.kind == Kind::AttachedTo || self.mounts(r.kind)).map(|r| r.to).collect()
     }
 
+    /// What is fastened to the element `id`, or to one that is, nearest first.
+    pub fn tied_to(&self, id: u32) -> Vec<u32> {
+        let mut tied = vec![id];
+        let mut k = 0;
+        while k < tied.len() {
+            let on = Node::Element(tied[k]);
+            let more: Vec<u32> = self.into_node(&on).filter(|r| r.kind == Kind::AttachedTo || self.mounts(r.kind)).filter_map(|r| r.from.element()).filter(|e| !tied.contains(e)).collect();
+            tied.extend(more);
+            k += 1;
+        }
+        tied.remove(0);
+        tied
+    }
+
     /// What is attached to, or fills an opening in, `node`, in order.
     pub fn fixed_to(&self, node: &Node) -> Vec<Relation> {
         self.to_node(Kind::AttachedTo, node).chain(self.to_node(Kind::Fills, node)).collect()

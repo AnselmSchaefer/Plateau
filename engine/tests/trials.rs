@@ -299,7 +299,7 @@ fn an_oak_grows_where_a_stone_was_carved_away_by_hand() {
     let stone = *world.edits.edits().last().unwrap();
     pass(&mut world, &mut body, 4);
     let under = world.reading(oak, None).unwrap();
-    assert_eq!((under.stage.as_str(), under.held().unwrap().as_str()), ("sapling", "stopped: something is in its way (occupied)"));
+    assert_eq!((under.stage.as_str(), under.held().unwrap().as_str()), ("sapling", "stopped: the ground is where it will grow"));
     for from in [[-0.575, -0.045, 0.921], [-0.058, 0.113, -0.011]] {
         dig(&mut world, &mut body, [0, 1, 2].map(|k| stone.center[k] + from[k]), 1.083);
     }
