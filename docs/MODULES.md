@@ -82,7 +82,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `look` | Pictures of a made character (`WORLD_PLAN.md`, phase L): its mesh parts turned on their joints as `pose` turns them while it stands, walks, runs, jumps and sits, drawn on the CPU from the side, the front and three-quarters, so whoever makes a character (Claude, a player) sees how it will look and move before playing it. | `character`, `math`, `pose` |
 | `lost` | What a player built that would fall between a chunk's corners (`chunk`; `docs/HAND_FINDINGS.md`, G57). | `chunk`, `math` |
 | `math` | The engine's own transcendental functions (`WORLD_PLAN.md`, phase D). | `chunk` |
-| `mesh_sdf` | Exact, deterministic, BVH-accelerated Signed Distance Field built from a procedural `Scene`'s solid triangle meshes (`MeshSdf`). | `compose`, `math` |
+| `mesh_sdf` | Exact, deterministic, BVH-accelerated Signed Distance Field built from a procedural `Scene`'s solid triangle meshes (`MeshSdf`). | `compose`, `cut`, `edit`, `math` |
 | `modules` | Which modules a saved world was made of (`WORLD_PLAN.md`, phase D). | `edit`, `gallery`, `graph`, `landscape` |
 | `pace` | Where a player says they are, held to how they can go (`WORLD_PLAN.md`, R5). | `body`, `math`, `wasm` |
 | `physics` | Material physics table, tool-material interaction capabilities, and Archimedes buoyancy for floating & navigable procedural `Scene` objects (Phase B; AGENTS.md §1.3 & §2). | `chunk`, `compose`, `cut`, `edit`, `math`, `mesh_sdf` |

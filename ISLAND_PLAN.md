@@ -21,7 +21,7 @@ before calling the architecture complete.
 I0 to I4 are in `main`. I5 is built and was never merged: branch `island-i5`, pull request #55, open since
 2026-12-25. The hand test of I0 to I4 and its fixes came in between ([fix plan](docs/FIX_PLAN.md)). The order from here:
 
-1. Group 9 of the fix plan (sawing). It mends how things are cut apart, and I5 builds on that.
+1. Group 9 of the fix plan (sawing), done 2026-12-31. It mends how things are cut apart, and I5 builds on that.
 2. [Bring in I5](#i5--an-ecosystem-of-independently-authored-objects), then the user tries it by hand.
 3. Groups 10 to 13 of the fix plan.
 4. Talk with the user about the ideas from the hand test ([fix plan, "Afterwards"](docs/FIX_PLAN.md#afterwards)) and

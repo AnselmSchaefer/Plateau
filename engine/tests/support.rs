@@ -877,19 +877,22 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    header (`plateau-world 15`), and with the old one the save's hash is the old one. So did group 5
     //    (`plateau-world 16`). Made again 2026-12-30 (hand test, group 8): what falls slides and tips otherwise,
     //    so the save and what is asked about two of the pieces differ; the log and the chunks are the same.
-    const KEPT_SAVE_SHA: &str = "6ce921669034987ff14bdd31eabd2dbaa73cae90782353d9fb8e2b00a93d5985";
+    //    Made again 2026-12-31 (group 9): the boxes that part the ring from its island end at the cells'
+    //    faces, no longer rounded and a third of a cell beyond, and a carved piece's bounds hold its thin
+    //    ends too, so the first crown lies 7 mm lower; the log is the same.
+    const KEPT_SAVE_SHA: &str = "ff204c5391241071eda213b7f3247130c6be2f0b851df4c91b66e10138147913";
     const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
-        0x32c1_d54e_4e47_c675,
-        0x82f1_7464_6986_74ba,
+        0x65fb_42a0_1641_d996,
+        0x1e58_a88d_e060_4da1,
         0x3516_e82f_2e51_1482,
         0xb5f4_58fc_dacb_46e3,
         0xb893_d4bc_a087_582d,
         0x972e_b194_03d9_1cc4,
-        0xe870_93cc_06d6_c299,
-        0x0035_6a75_70f2_4c7d,
+        0x4135_d6a6_76b3_eddc,
+        0xc49b_01b1_e588_8976,
     ];
-    const KEPT_CHUNKS: [u64; 2] = [0x2212_77b8_7f0a_b692, 0x703b_62d9_b438_6afa];
+    const KEPT_CHUNKS: [u64; 2] = [0xa14f_82ed_b890_2b42, 0x4949_c785_4aaf_3d40];
 
     let save_sha = sha256_hex(save_o.as_bytes());
     let log_sha = sha256_hex(log_o.as_bytes());
@@ -1544,13 +1547,14 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
                 assert!(matches!(world.graph.parent_of(id), Some((2, Data::Cut(_)))));
             }
             // I3: each mask-parted and cut descendant carries only its surviving wood's
-            // mass, displacement, and seats (no double-counting, no phantom seats).
+            // mass, displacement, and seats (no double-counting, no phantom seats). (Counted plank by
+            // plank since group 9: of points 5 mm apart, 4.07, 20.80 and 6.09 kg.)
             let m3 = measure(&world, 3);
             let m4 = measure(&world, 4);
             let m5 = measure(&world, 5);
-            assert_eq!(m3, (3.5740728, 0.005956792, 0, [false, false]));
-            assert_eq!(m4, (18.407742, 0.030679557, 2, [true, true]));
-            assert_eq!(m5, (8.929063, 0.014881766, 0, [false, false]));
+            assert_eq!(m3, (4.3692455, 0.0072820797, 0, [false, false]));
+            assert_eq!(m4, (20.255388, 0.03375898, 2, [true, true]));
+            assert_eq!(m5, (6.531893, 0.010886489, 0, [false, false]));
             assert!(m3.0 + m4.0 + m5.0 < whole.0, "total surviving mass must stay below whole");
             assert!(m3.1 + m4.1 + m5.1 < whole.1, "total surviving displacement must stay below whole");
             assert_eq!(world.inventory("local").get(Material::Wood), 1.3478402);
