@@ -5,6 +5,8 @@ What was found while going through `docs/HAND_TEST.pdf`, kept so that any sessio
 - **Tested:** `main` at `807cebf` (PRs #53 and #54 in), release build of 2026-12-24.
 - **Agreed:** nothing is fixed until the test round is over. It was over on 2026-12-26. In which order
   things are fixed: [FIX_PLAN.md](FIX_PLAN.md).
+- **Second round:** 2026-12-28 to 2026-12-30, on `main` at `9dc367e`, by `docs/HAND_TEST_FIXES.html`: G69 to G105, all open. Their order, and all a new session needs: FIX_PLAN.md,
+  "Second round".
 - **Evidence:** recordings in `target/hand/<session>.jsonl`, pictures in `target/shots/`. Neither is
   in git: no `cargo clean` before the findings are dealt with.
 - **Machine:** laptop with touchpad (two-finger click is the right button), Spanish keyboard.
@@ -1217,6 +1219,498 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   `a_name_does_not_mean_a_module_the_engine_refuses_though_it_names_the_same_contract` (`make/tests/gallery.rs`).
   `plateau gallery import --all` was run here, so the Gallery has the builds of today beside the old ones.
 
+### G69. The amphibious car driven over a log stops with the log up through its floor, and does not get free — open (second round)
+
+- **Step:** beside 1.4 of `docs/HAND_TEST_FIXES.html`, not a step of its own. **Seen:** 2026-12-28, picture `1798480374.png` (the log's
+  end shows inside the car, by the driver's feet); `target/hand/fix1.jsonl`, clock 66975 to 71477.
+- **Expected:** the car rides over the log, pushes it, or stops at it. The log is never inside, and the car can always leave.
+- **Measured (replay, no difference from the recording; `target/hand/keep/r2-fix1-car-on-log.rs`):** the log (2 m, 32 cm thick) lies at
+  the edge of the hole of 1.4. The car runs up it from seq 104143; for a moment (104189 to 104195) the log reaches the middle of
+  the 12 cm floor, then it is free. The car comes down past it, goes back at it from about seq 104278, and from 104423 the log stays in the floor. From
+  seq 105171 the log's top is above the floor, 8 cm above it at the picture (seq 108435). Ahead (104965 to 105905), back (from 106005) and,
+  after getting out and in again, back and steering (111375 to 112690) move it by centimetres and never out; the tester took
+  the car away with undo (seq 112934). The log did not move at all in all this.
+- **Like G18**, whose fix was tested car against boat only (`a_car_driven_into_a_rowboat_backs_out_of_it`). The cause is not looked into.
+  To be asked first: whether a loose log is pushed on land at all, and whether "back the way it came" (`met`, `engine/src/live/vehicles.rs`)
+  holds for a floor 12 cm thick with a round thing under it.
+- **Seen again:** 2026-12-29, `fix4.jsonl`: the car drives over the log on the bank (G78), 6 cm into the floor again (seq 76573 to 77070),
+  this time it got away. **Cause, by the code (not proved by a change):** only bodies of parts and what is **afloat** are asked with their
+  own points against the hull (`others` in `step_vehicle`), and only they are pushed (`may_strike`), both in `engine/src/live/vehicles.rs`.
+  A log on land is met by the car's own few points alone, and is a wall. The same cause as G77 and G78.
+- **Fix wanted:** a rule for any body against any loose thing, not for this pair (see G18): a hull is never passed through, and what
+  is in it can always leave.
+
+### G70. Sitting, the t-shirt and the jeans go through each other, and its hem reaches to the hands — open (second round), looks
+
+- **Step:** beside session 1 (belongs to 3.1). **Seen:** 2026-12-28 by the user, in the amphibious car, from the side; picture
+  `target/hand/keep/r2-g70-shirt.png`. The hem lies on the lap since G10, but its front end looks cut off, a pale jagged strip, and
+  comes up between and over the fingers.
+- **Expected:** a whole hem on the lap, the hands on top of it.
+- **Cause, likely (not checked in the model):** hem and hands are laid on the thigh each for itself: `figure::lap` turns the hem to lie on it, and
+  `Arm::on_lap` (`engine/src/pose.rs`) puts the hand over the thigh without knowing of the cloth between them. The test of G10
+  asks only that the thigh does not come through. Only looks.
+- **Seen again at 3.1:** 2026-12-29 by the user on the garden bench, `1798545100.png` and `1798545122.png` (`target/hand/keep/r2-g70-bench-front.png`, `r2-g70-bench-side.png`), and
+  worse than first noted, so 3.1 fails and G10 is not wholly fixed: at the outer side of the thigh and hip the jeans come through the shirt in two large
+  patches, the shirt is seen again below them, and its front end lies out by the hands.
+- **Cause, by the code:** the hem is a stiff flap 17 cm long, turned about one hinge for each thigh (`figure::lap`, `play/figure/lap.py`), up to the thigh's own angle. So it lies stretched
+  out along the thigh instead of gathering, and nothing asks about the cloth at the side of the hip.
+- **Worse on a low seat:** 2026-12-29 by the user on a half of the sawn bench, seat 21 cm lower (`fix3.jsonl`, seq 11037; `1798545272.png`, `target/hand/keep/r2-g70-low-seat.png`): the hem stands up from
+  the lap as a stiff pointed flap, against the hands and through the fingers. **Cause, reckoned from the formula:** `figure::lap` turns the hem further than the thigh as soon as the
+  hip bends beyond about 90 degrees. On a common seat (hip 86) it lies 1 degree under the thigh, on one 10 cm lower 9 over it, on one 20 cm lower (hip about
+  109) 21 over it. The test of G10 (`the_hem_lies_on_the_lap_and_hangs_down_when_he_stands`) asks "no further than the thigh" only up to 92 degrees.
+- **Fix wanted, by the user:** as a real t-shirt does, it wrinkles at the waist when one sits: the hem stays near the hip, in folds, not out on the thigh. So a shape of its own for
+  sitting (blended in as the hip bends) rather than a flap. Checked from the front, the side and above, at every seat height: no jeans outside the shirt, no shirt in the hands.
+
+### G71. Lily pads show inside a craft that floats over them — open, small, for later (second round)
+
+- **Step:** beside session 1 (belongs to 4.1). **Seen:** 2026-12-28 by the user: a pad lies on the floor of the amphibious car, behind the
+  driver's seat; picture `target/hand/keep/r2-g71-lilypad.png`.
+- **Expected:** nothing of the pond's is inside a hull: the pad is pushed aside or goes under it.
+- **What holds here:** G15 takes the water out of a hull, but the pads are no water: they are things of the garden's scene that stay
+  where they are (`Garden::scene`, `areas/garden/area.rs`), 8 mm thick and solid so that a tiny can cross on them. Why the hull does not
+  meet them, though they are solid, is not looked into.
+- **Seen again:** 2026-12-29 in session 4, in the car and in the rowboat (`1798534390.png`, `1798534291.png`). See G76, which wants the same rule.
+- **Decided by the user (2026-12-30):** they give way: a pad drifts aside as a boat comes, and still carries a tiny. A general rule for what floats on water, not one for this garden's pads. With G76.
+
+### G72. The second bough sawn off a tree takes a copy of another bough's leaves with it — open (second round)
+
+- **Step:** 2.2. **Seen:** 2026-12-28 by the user, pictures `1798483081.png`, `1798483114.png`; `target/hand/fix2.jsonl`, cuts at seq 5861,
+  7449, 8500 and 10618: each the second bough of its tree, each time two tufts come down. The first bough (4347, 10192) is right every time.
+- **Again 2026-12-29** by the user ("two pieces fall down for one cut"), `target/hand/keep/r2-g72-two-tufts.png`; `fix2-2.jsonl`, seq 23429, the second bough of the
+  first oak: with it came the same tuft too many, at (-1.08, 4.35, -0.64), which the tree keeps too. The first bough (seq 23338) was right.
+- **Expected:** the bough comes down with its own leaves, once.
+- **Measured (replay, no difference; `target/hand/keep/r2-fix2-tufts-and-water.rs`, `r2-fix2-causes.rs`):** the tuft too many is always that of the
+  bough at (-1.08, 4.35, -0.64) in the oak's frame. The tree **keeps** it too: it is there twice. That bough's end lies outside the boxes as
+  well, so by the same reckoning a bit of its wood is copied too (not measured apart).
+- **Cause:** what comes off has everything taken from it "beyond what was looked at" (`masks`, `engine/src/limb.rs`), out to the bounds of
+  the solid and two cells more. Once a tree has been carved, its bounds are those of the cells counted in it
+  (`ObjectPhysics::compute_edited`, `engine/src/cut.rs`), and thin bough ends fall between the cells: they begin at x -0.84 where the bough goes on
+  beyond -1.08. So the boxes end at x -0.98, and what is outside them stays with **both** pieces. Uncut, the bounds are the mesh's own: right.
+- **Fix wanted:** what comes off keeps only what is within what was looked at, however large the whole is said to be; and bounds that hold all
+  the solid. A test over every element: after any row of cuts each part (leaf, strand) is in one piece only, and the pieces weigh no more
+  than the whole.
+
+### G73. A forked trunk sinks to the bottom, a plain piece lies on the water nearly dry — open (second round)
+
+- **Step:** 2.6. **Seen:** 2026-12-28 by the user, pictures `1798483396.png` (only a bough shows), `1798483519.png` to `1798483642.png` (the plain
+  piece); `target/hand/fix2.jsonl`.
+- **Expected:** wood of 600 kg/m3 floats with six tenths of it under water, whatever its shape, if the water is deep enough.
+- **Measured (replay):**
+
+  | Piece | Weight | Its wood under water | Should be | Room |
+  |---|---|---|---|---|
+  | 43, forked, no leaves (seq 22459, 26400) | 185 kg | 93 %, 91 % | 60 % | 0.53 m and 0.39 m higher it floats, with 0.45 m of water or more under it |
+  | 51, the crown (seq 34500, 39809) | 224 kg | 81 % | 60 % | 0.2 m higher, 0.30 m under it |
+  | 49, crown and trunk (seq 29700, 33300) | 364 kg | 60 %, 68 % | 60 % | nearly right |
+  | 50, a plain piece of trunk (seq 34500) | 141 kg | 12 % | 60 % | 0.19 m too high |
+
+- **Cause:** `compute_buoyancy` (`engine/src/physics.rs`) goes by the box, not by the wood: (1) the draught is 60 % of the **height** of the box, so a
+  bough standing up pushes the trunk down by six tenths of its own length, to the bottom, where it is then "aground"; (2) a lying piece whose
+  box is wide, low and less than 55 % full is taken for a hollow hull (`effective_displacement_m3`) and floats like an empty boat.
+- **Fix wanted:** the height at which the wood under water displaces what the thing weighs, asked of its solid; a hollow hull only where there
+  is one (`hull.rs` finds what walls and floor enclose since G15). Test over every element and its pieces: afloat, water displaced = weight.
+- **It also changes as the piece is turned** (session 4, 2026-12-29; `target/hand/keep/r2-fix4-turned-log.rs`): the 90 kg log floats 60 % under
+  water while it lies along x or z (0, 5 and 90 degrees), and a person on it sinks it. From 10 to 75 degrees it floats 14 to 19 % under,
+  and the person presses it down by 1 to 3 cm only. `effective_displacement_m3` takes the box along the **world's** axes, which is wide and
+  half empty round a log lying across them, so it passes for a hollow hull. That is why log 8 of `fix4.jsonl` came up by 13 cm in the
+  moment the car first turned it (seq 77739, y -0.496 to -0.369) and no longer went down under the tester.
+
+### G74. The saw's brush takes the turf off the lawn — open, small (second round)
+
+- **Step:** beside 2.10. **Seen:** 2026-12-28 by the user, picture `1798483672.png`; `target/hand/fix2.jsonl`, seq 42009 and 42061, saw in hand and the brush on (`B`),
+  right click. "Saw leaves the soil and takes the rest": patches of lawn gone, 4 to 9 cm deep (replay).
+- **Expected:** a saw does nothing to the ground, and says to take the shovel.
+- **Cause:** `Grass` is among what a saw cuts (`fibrous`, `engine/src/physics.rs`), and the top of a lawn is that same `Grass`.
+- **Fix wanted:** in the ground (the SDF layer) the saw takes wood and leaves only; what grows as a thing of its own it cuts as before.
+
+### G75. `K` at the stub of a bough already sawn off saws the whole tree through — open, confirmed 2026-12-29 (second round)
+
+- **Step:** beside 2.2. **Seen:** in the recording only, `target/hand/fix2.jsonl`, seq 5042 and 5391, both undone at once: aimed at the stub left by the first
+  bough (0.30 and 0.41 m from the middle of the trunk, 3.1 and 3.2 m up), the whole crown came off (186 and 175 kg).
+- **Cause, likely:** a stub is too short to be a limb (`section`, `engine/src/limb.rs`), so the cut across the whole is taken instead. As G6.
+- **Confirmed 2026-12-29** in a replay of `fix2-2.jsonl` (0 of 25843 differences; `target/hand/keep/r2-g75-stub.rs`), not by hand: after the user's two boughs, each
+  of the two stubs was sawn at five places, 5 to 30 cm in from its cut end. All ten times the tree was sawn through at that height, and the whole crown (82 to
+  174 kg) came off.
+- **Fix wanted:** aimed at a stub, the stub comes off, or it says that too little would.
+
+### G76. Lily pads carry a person, and do not give way to one — open (second round)
+
+- **Step:** 4.1. **Seen:** 2026-12-29 by the user, picture `1798534411.png` ("on leaf", feet at -0.281, the water at -0.300); `target/hand/fix4.jsonl`,
+  clock 25200 to 25800.
+- **Expected:** a leaf carries a tiny. A person goes through, and the pad is pushed aside or under.
+- **Cause:** a body stands on every solid of the scene, whoever it is (`Combined::sample`, `engine/src/scene.rs`). For what falls there is
+  a rule already: leaves carry only what is no larger than they are (`area_solid_gives_way_to`). A player's body is not asked by it.
+- **Fix wanted:** that one rule for a body too, and with G71: what is larger than a pad moves it aside.
+
+### G77. A floating log that a car touches is no longer afloat: it stands still in the water, and goes through the car — open (second round)
+
+- **Step:** 4.5, 4.6, with the car. **Seen:** 2026-12-29 by the user, pictures `1798534792.png` (standing on it, it does not go down),
+  `1798534824.png` (through side and bow; `target/hand/keep/r2-g77-log-in-car.png`); `target/hand/fix4.jsonl`, clock 47289 to 55367.
+- **Expected:** it drifts off, goes down under who steps on it, and never goes through a hull.
+- **Measured (replay, 0 differences; `target/hand/keep/r2-fix4-logs-and-oars.rs`):** the car pushes log 8 off as it should from seq 77739. At
+  seq 77829 the two touch, and the log is taken out of what floats. It stays at 19.782, -0.347, 38.707 from then on, though nothing bears
+  it (74 cm of water under it) and nobody can push it or press it down. The car goes up to 22 cm into it (bow, seq 83201). Only when
+  another log was placed (seq 94657) was it looked at again, and it floated.
+- **Cause:** `settle_buoyancy_for` (`engine/src/live/mod.rs`): what touches another element and would float lower than it is now is taken as
+  borne by that element ("a bridge over a channel") and set `Dry`. Here a car's side touches it, the difference is under 1 mm, and nobody
+  asks whether the car **bears** it, nor looks again once the car is gone. Not afloat, it is a wall (`may_strike`), and its points are not
+  asked against the hull (`others`), so the hull goes into it, see G69.
+- **Fix wanted:** borne is only what stands on something (as `how_afloat` asks it); what touches from the side floats on. What is neither
+  afloat nor borne must not stay so: a check over all elements. The hull part with G69.
+
+### G78. A log pushed onto the bank cannot be pushed any more — open (second round)
+
+- **Step:** beside 4.5. **Seen:** 2026-12-29 by the user; `target/hand/fix4.jsonl`, seq 32854: log 3, pushed by the car, comes to lie at 16.27, 39.54
+  in 2.6 cm of water (under `LEAST_DEPTH`), on the ground.
+- **The user asks** whether this is right. It is not: a 90 kg log on a wet bank should give way to a car of 940 kg, slower than in water.
+- **Cause:** a vehicle pushes only other vehicles and what is afloat (`may_strike`); all else is a wall. `G` still carries the log off; whether `X`
+  moves it was not tried.
+- **Fix wanted:** one rule with G69: anything loose which the driver may move is pushed, by its weight and how well the ground holds it.
+
+### G79. The oars never touch the water — open (second round)
+
+- **Step:** 4.3, 4.4. **Seen:** 2026-12-29 by the user, picture `1798534291.png`.
+- **Measured (replay):** over the whole time rowed (clock 13916 to 22164) no blade tip comes lower than 7 mm **above** the water (asked every 7 ticks); in the two pictures 6 to 12 cm above.
+- **Cause:** two in `elements/boat/element.rs`. The blade is made 26 cm over the keel, and the boat lies only 16 cm deep. And in `control` the
+  dip has the wrong sign: it lifts the blade by up to 19 cm in the pull. What pushes the boat is not the blade shown but its part,
+  18 cm under the water (`BLADE_Y`), so it rows all the same.
+- **Fix wanted:** the blade goes in where its part is, in the pull, and comes out on the way back. A check over all elements: what a part
+  shows is where the part is.
+
+### G80. An oar goes through a person — open (second round)
+
+- **Step:** 4.4, 4.6. **Seen:** 2026-12-29 by the user, picture `1798534390.png` (`target/hand/keep/r2-g80-oar.png`): the car lies against the boat, the boat's
+  oar reaches over the bow into the car, and its blade is in the driver's left leg (replay, seq 28587: blade 69 to 80 cm over the car's
+  zero, over the driver's seat's front edge, the seat at 70 cm).
+- **Cause:** `World::oars_aside` (`engine/src/live/oars.rs`) asks the terrain and the elements, not the players (it hands on no bodies). The
+  car was asked and is not in the way: the oar passes over its bow.
+- **Fix wanted:** ask the players too, but for the one who rows, who holds the oars. How one sits must count (legs), not only an upright body.
+
+### G81. Made tiny in deep water, one goes under and comes up only after two seconds — open, small (second round)
+
+- **Step:** 4.9. **Seen:** 2026-12-29 by the user, pictures `1798535344.png` to `1798535347.png`; `target/hand/fix4.jsonl`, seq 144321 and 145299.
+- **Measured (recording, 60 ticks a second):** wading at 24.38, 36.28 with the feet on the bed, 95 cm under the water. Shrinking takes 1 s, and the feet stay
+  on the bed, so the eyes go under after about 0.2 s. Only a body under 5 cm is held up by the water (`FLOATS_BELOW`, `engine/src/body.rs`), from
+  0.7 s on; it then rises 51 cm a second and is at the top after 2.3 s. Growing again it goes down to the bed the same way, but its head stays out.
+- **As it was made:** the list says so itself in 4.9 ("you rise to the top in about four seconds"). The user finds it odd.
+- **Decided by the user (2026-12-30):** one does not go under: the water carries whoever shrinks up as they get smaller, the eyes over the water. The list (4.9) changes with it.
+
+### G82. Seen from under water, the lily pads are torn into strips — open, small (second round)
+
+- **Step:** 4.9. **Seen:** 2026-12-29 in the tester's pictures `1798535345.png` and `1798535346.png`. The water itself is one surface, without tiles or
+  strips (S6 holds).
+- **Cause, likely:** a pad's underside lies exactly in the water's surface (`Garden::scene`, `areas/garden/area.rs`: placed at `LEVEL`, made from 0 up), so the two
+  are drawn at the same depth and either wins, dot by dot. Only looks.
+- **Fix wanted:** the pad reaches a little under the water, as a leaf that floats does.
+
+### G83. The copter still hangs at the garden wall, now by the edge of a rotor — open (second round)
+
+- **Step:** 4.12. **Seen:** 2026-12-29 by the user ("much better, but still can get stuck"), pictures `1798535666.png`, `1798535675.png`, `1798535685.png`
+  (`target/hand/keep/r2-g83-copter.png`); `target/hand/fix4.jsonl`, clock 100471 to the end.
+- **Expected:** as G19: it tips off and falls, or slides down. It never hangs there.
+- **Measured (replay, 0 differences; `target/hand/keep/r2-g83-copter.rs`):** it comes along the wall at 9 m/s and stops dead at 51.63, 2.72, 30.81, leaning 31
+  degrees. From then on no step is taken. The only things that touch are three or four points on the rim of **one** rotor's disc, 5 cm in the rounded
+  top edge of the wall. With `S` (clock 101303 to 101350) it drops one metre and hangs again at 51.76, 1.73, 30.71, there too by one rim only. The tester gets
+  out at 101819, and it still hangs there 33 s later, by then **asleep**. Tried from the first place (replay): left alone 8 s, nothing; `W` lifts nothing, it
+  moves 35 cm and hangs again.
+- **Cause:** the three points are pushed three ways at once: one up, one down, one back off the wall. No step suits all three, so each is refused
+  whole and the speed set to nought (`advance`, `engine/src/live/vehicles.rs`), as in G19. There it was the hub at the end of an arm; since G16 the disc a rotor
+  sweeps is solid too, and it has the same fault. The rule that lets a blade go that is too far in (`LODGED`, 5.5 cm for the copter) misses it by 4 mm.
+- **Fix wanted:** a blade may stop a body going further in, but never bear its weight: what is held by blades alone must slip off. No body
+  goes to sleep that nothing bears from below: a check over all elements, together with the one of G77.
+
+### G84. A door fitted into a round hole looks untidy at its edge — open, only looks (second round)
+
+- **Step:** 5.2. **Seen:** 2026-12-29 by the user, picture `1798536223.png` (`target/hand/keep/r2-g84-door.png`); `target/hand/fix5.jsonl`, seq 6134.
+- **What is seen:** of the ring of 16 stones round the frame only some show, with gaps between; dark holes with ragged edges between frame and soil, at the top
+  left and the top right; a jagged strip of soil between frame and stones.
+- **Cause of the missing stones:** the door stands 13.6 cm behind the face of the soil (its rim at z 42.864, the face at 43.0). Each stone reaches 11.5 to 15 cm
+  out, by chance (`out`, `elements/hobbit-door/element.rs`), so only about four in ten come through, and by 1.4 cm at most. The frame reaches 12 cm and stays behind
+  the face too. Why the fitting puts it so deep is not looked into.
+- **The dark holes, likely:** the soil is drawn in triangles coarser than the round edge of the hole. Not measured.
+- **Also** after the cuts of 5.3 and the digging of 5.4 (`1798536465.png`): two cuts side by side leave thin splinters of the frame between them, and a stone that was in the soil
+  stands out over the hole. Right by the rules (a made thing stays as it is), but untidy: an example for I3.
+- **Fix wanted:** the engine's part, for all that is fitted into an opening: its face lies on the wall's face, and what covers the joint reaches over
+  the edge of the hole. The rest see I3.
+
+### G85. A door swings through the person before it — not wanted (decided 2026-12-29), open (second round)
+
+- **Step:** 5.2. **Seen:** 2026-12-29 by the user, picture `1798536288.png` (`target/hand/keep/r2-g85-door-swing.png`); `target/hand/fix5.jsonl`, seq 10021 to 10397: opened
+  and shut twice with the person 1.2 m before it, in the leaf's way.
+- **Decided by the user:** the door opens only until it reaches the person. Once they have stepped aside, `F` again swings it fully open.
+- **Cause:** made so. While it swings, the leaf is not solid (`make/GUIDE.md`, "A solid that moves", names the door as the example), so it goes through
+  everybody. `interact` (`elements/hobbit-door/element.rs`) only looks whether someone stands **in the doorway**, and only when it is to shut. And `F` always turns
+  about: open to shut, shut to open.
+- **Fix wanted:** what swings stops at a body, for every door, gate and lid and not for this door alone: the leaf stays solid to people, and
+  stops at them rather than pushing them (`moves.rs` pushes a body along that has room). The guide changes with it. A leaf stopped on its way knows it:
+  the next `F` goes on opening. By the measures here it would stop about a third of the way open.
+- **Decided by the user (2026-12-30):** (1) shutting follows the same rule: it stops at a person and goes on at the next `F`; (2) if the person still stands there at the next `F`, the door
+  goes back the other way.
+
+### G86. A sign once taken down can never be hung on a wall again — open (second round)
+
+- **Step:** 5.5 and after (reported as 5.6). **Seen:** 2026-12-29 by the user, picture `1798537248.png` (`target/hand/keep/r2-g86-sign.png`);
+  `target/hand/fix5.jsonl`, seq 58016 to 68898: hung with `O` (58016, right), taken in the hand (58539), then set down against the wall and
+  elsewhere again and again: refused three times ("no room"), once laid flat on top of the wall (63041), four times fallen to the ground.
+- **Cause 1, the window:** `O` is asked only while something **new** is placed (`place_input`, `play/src/main.rs`). What is carried
+  (`carry_input`) knows only `H`, `R`/`T` and the wheel, so nothing turns its back to the wall.
+- **Cause 2, the engine:** with `O` alone it would fall all the same. Nothing writes down that the sign is fastened: `Place` relates `attached_to` only for what fills
+  an opening, so the hung sign has no such relation, and stays up only because a new thing is not asked whether anything bears it. `drop_held`
+  (`engine/src/live/objects.rs`) always asks. Measured: the sign grabbed and set down at exactly the pose it had hung in falls at once
+  (`target/hand/keep/r2-g86-sign.rs`; replay with 0 differences). Put back with right-click / `X` it hangs again, being not asked.
+- **Follows from it by the code, not tried:** a sign on a wall that is dug away stays in the air.
+- **Fix wanted:** hung on a wall is a relation the engine knows (`attached_to` the wall, found by `wall_fit`), the same for a new thing and a carried
+  one: `O` while carrying hangs it where one aims, or says why not; it holds while the wall is there and falls when it goes. For everything with a
+  flat back, not for the sign alone. Close to G83: nothing stays up unless something bears it.
+- **Until then:** right-click while carrying puts it back where it was picked up; or take it away and place a new one with `O`.
+
+### G87. A lantern laid on a shelf has its head inside the stone — open (second round), small
+
+- **Step:** 5.8. **Seen:** 2026-12-29 by the user and in the picture `1798537342.png` (`target/hand/keep/r2-g87-lamp-head.png`): the post lies on the shelf, of the head
+  only the glow shows.
+- **Measured** (`target/hand/keep/r2-g87-lamp.rs`): the ring it hangs in is 1.3 cm above the shelf, the head reaches 18 cm below the shelf's floor.
+  The user saw it too, laid down a second time (seq 71700, `1798537355.png`): the same, 1.1 cm above and 18 cm below; the post itself lies on the shelf, not in it.
+- **Cause:** the head hangs straight down however the post lies (G44, right), but asks nothing of what is under it. Strands of leaves do: they are laid along
+  the ground (`hanging::shown`). What is moved by a script is left out of that (`hanging::taken`) and only turned upright (`play/src/scene.rs`).
+- **Fix wanted:** the same rule for all that hangs: it lies on what it meets, here on its side beside the arm's end.
+
+### G88. A new tree can be placed with its trunk in a wall — open (second round)
+
+- **Step:** 5.11. **Seen:** 2026-12-29, asked about by the user, in picture `1798537669.png` (`target/hand/keep/r2-g88-oak-in-block.png`);
+  `target/hand/fix5.jsonl`, seq 88455: an oak at 0.39x placed at the very corner of the soil block.
+- **Measured** (`target/hand/keep/r2-fix5-oaks.rs`; replay with 0 differences): 92 of the 152 points of its solid wood (above 20 cm) are in the soil, up to 41 cm deep,
+  and of the trunk below 80 cm 9 of 16, up to 11 cm. Of the five oaks it is the only one so; one other has 6 of 174 in the stone block, 4 cm at most (a bough), and in
+  three some of the leaves are in a block.
+- **Cause:** a new thing is not asked whether there is room. What is **carried** is ("no room for Post Lantern there …", `place_to_set_down`, R3); `place`
+  (`engine/src/live/action.rs`) asks only about rules, routes and landforms.
+- **Fix wanted:** one rule for both, the same words, the ghost red. What is meant to be in the ground (roots, a foot, a door fitted into a hole) does not count against it. **Decided by the user (2026-12-30):**
+  no trunk in a wall; only solid wood counts, leaves may touch it.
+- **Beside it, very small:** the wheel's scale stays when another element is chosen: after the lake at 0.25x the oak too was offered at 0.25x. The test list
+  does not say to turn the wheel up again. Recommended, not asked yet: each element starts at its own size.
+
+### G89. A lake laid beside a lake is laid deep down and drains the first — open (second round)
+
+- **Step:** beside 5.10. **Seen:** 2026-12-29 in the recording, `target/hand/fix5.jsonl`, not reported: with a lake at 0.25x at 41.2, 46.4 (seq 84677, water at -0.19 m), a
+  second 4.5 m off (94014) got its water at -0.62 m, a third touching the first (94476) at -1.05 m, its banks cut back 2.3 m up; undone by the user at once.
+- **Measured** (`target/hand/keep/r2-g89-lakes.rs`; replay with 0 differences): the third takes the first one's water away: where that stood 40 cm deep there is
+  air down to its bed, but for scraps of water along its edge. On the same spots without a lake the second would lie at -0.13 m, the third at -0.19 m; from 6.3 m off on, the
+  first changes nothing.
+- **Cause:** a lake is laid below the lowest ground about its rim (`lay_open`, `open_rim`, `engine/src/live/features.rs`), and that is asked through
+  water (`ground_height`): the lowest "ground" is the first lake's bed.
+- **Fix wanted:** where water stands about the rim, its level counts, not its bed: a lake touching another has the same level and joins it. What is
+  laid never takes the water of what is there; where the levels cannot agree it is refused with the reason. The same for rivers.
+
+### G90. A bench sawn in two: one half slides 41 cm sideways over the other — open (second round)
+
+- **Step:** 3.2. **Seen:** 2026-12-29 by the user ("the two pieces slide into each other"), picture `1798545154.png` (`target/hand/keep/r2-g90-bench.png`);
+  `target/hand/fix3.jsonl`, `Cut` at seq 4710, `Settle` 4712 and 4714: the bench sawn through the middle.
+- **Expected:** each half has its two legs at its outer end, so each tips towards the cut until its cut end lies on the grass, about where it stood.
+- **Measured** (`target/hand/keep/r2-g90-bench.rs`; replay with 0 differences): the left half tips by about 8 degrees and is stopped with its cut end some 29 cm above the grass. The right half does not tip at
+  all: upright on its legs it moves 41 cm to the left and 8 cm back, its seat over the other's, the rails of the two backs side by side. They
+  hardly share any wood (9 cm³, 5 mm deep), but it looks like one pushed into the other. Each is then noted as resting on the other.
+- **Cause:** sawn with no gap, the two lean on each other at the top as soon as they tip. A body stopped as it starts to tip **slides the way it
+  overhangs** (`slid` in `fall`, `engine/src/live/falls.rs`), a tenth of its size at a time and up to six times: here five times. That is meant for a log hung over
+  a wall's top, which so comes off the edge. Here it takes a half standing on level ground on top of its neighbour.
+- **Fix wanted:** what stands on its feet and is stopped by its neighbour does not slide towards it. It gives way the other way, and only as far as it needs to turn, as real halves
+  push their feet apart. The slide over an edge stays for what hangs over one. And two pieces that hold only each other up are not at rest (compare G83). To be checked on
+  all elements, sawn through the middle: no piece ends up farther off than it must to lie down, and none over the other.
+
+### G91. A bench on a slope often stands level with its feet in the air — open (second round)
+
+- **Step:** 3.5. **Seen:** 2026-12-29 in picture `1798545681.png` (`target/hand/keep/r2-g91-benches.png`), not reported; `target/hand/fix3.jsonl`, seq 35604: a bench at 44.46, 47.78 on the wide mound, yaw 0.
+  Then reported by the user ("works for some positions, not all"), `1798545734.png` (yaw 60), `1798545736.png` (yaw 0) and `1798545738.png` (yaw 315; `target/hand/keep/r2-g91-ghost-*.png`).
+  The bench of seq 35768 at 43.31, 45.97 leans as it should.
+- **Measured** (`target/hand/keep/r2-fix3-lean.rs`): the slope there is 23 degrees, less than the 27 a thing is turned to. Across its short side the bench would fall over
+  backwards, so it is put upright on its highest foot, as decided with G11; one foot is 43 cm over the ground. Turned by 30 degrees or more it leans there too, all feet within 3 cm.
+  Where the list aims, 43.5, 45, it leans whichever way it is turned.
+- **How often** (`target/hand/keep/r2-g91-far-side.rs`): on the wide mound, wherever it slopes more than 1 in 7, in 8 turns each: 1018 of 4032 are put level, a quarter. It begins at about 13 degrees,
+  half of what the rule of G11 speaks of: the bench is heavier at its back, and falls over backwards from about 14 degrees on. On the line the user looked along, yaw 60 and 0 stand level
+  with a foot 27 to 42 cm up from 2.6 m off on, yaw 315 leans. Only at 13 of the 504 places does no turn hold.
+- **So made as decided with G11, but it hovers**, and nothing says why. **Decided by the user (2026-12-30):** nothing is placed hovering. The ghost is red and says "it would fall over
+  here: turn it (R)" or "too steep here", as a carried thing without room does. Goes with G83 and G90: nothing stays up unless something bears it. That it does not stand is shown by the lake of seq 45392: as the ground near it changed, the hovering bench was asked and fell on its back. Step 3.6 would then change too.
+
+### G92. On steep ground a bench is placed half inside the hill — open (second round)
+
+- **Step:** 3.6. **Seen:** 2026-12-29 by the user, picture `1798546026.png` (`target/hand/keep/r2-g92-bench-in-mound.png`, the bench on the left); `target/hand/fix3.jsonl`, seq 54908: a bench at 0.88x at
+  40.42, 41.94 on the side of the small steep mound (45 degrees there).
+- **Expected:** steeper than it is turned to, it stands upright on its highest foot (G11), or is refused (G91).
+- **Measured** (`target/hand/keep/r2-fix3-steep.rs`, replay with 0 differences; `r2-g92-no-answer.rs`): two feet are 39 and 44 cm in the soil, the other two about 1 m in the air; 8 of its 54 litres of wood are in the hill. The other two benches on that
+  mound share nothing with it: one leans on all four feet, one stands level, a foot up to 55 cm in the air (G91).
+- **Cause:** `World::stand` (`engine/src/live/feet.rs`) looks for the ground under each foot from a little above what a slope of 1 in 2 would need. Where the hill is steeper that place is already
+  inside it; that is taken for "something is in its way" and there is no answer at all. The window then puts the bench upright at the very point aimed at (`ask_stand`,
+  `play/src/place.rs`), as meant for walls. All over that mound in 8 turns each: no answer in 872 of 3816, a foot up to 70 cm deep.
+- **Fix wanted:** with G88 and G91 one rule for whatever is newly placed: it has room, nothing solid of it is in the ground, and it stands by itself; else the ghost is red and says why. No answer
+  is a no, never "as aimed".
+
+### G93. Whoever falls is drawn in rapid jerks — open (second round)
+
+- **Step:** beside session 6. **Seen:** 2026-12-29 by the user, as a person or the camera falls: "rapid zig zag movements".
+- **Expected:** a fall is one smooth movement, at every size and frame rate, seen from within and from behind.
+- **Measured** (`target/hand/keep/r2-g93-fall.py`: the recorded feet of `target/hand/fix6.jsonl`, and the camera's rule worked out over them at 60 frames a second; the recording holds no frame times,
+  so the camera's figures are worked out, not recorded). Two faults, one on the other:
+  1. **Uneven steps, at every size.** From frame to frame the body falls by turns too little and too much: 2.96, 4.95, 3.64 cm; 4.84, 7.77, 5.52 cm. The same sideways: 5.9 cm as a rule, now and then
+     3.0 or 8.9. So it is there in walking too, only less plain.
+  2. **The camera lags and snaps, mostly for a tiny.** Seq 8458 to 8637, 0.6 m down at 1.7 cm tall: in 35 of 179 frames the camera jumps onto the body, between them it falls behind by up to a third of
+     its height, to and fro every 2 to 4 frames. In the other tiny falls 12 of 115, 14 of 35 and 13 of 112. For a person not once in the recorded falls (up to 1.7 m); worked out, it begins in a drop of
+     somewhere between 10 and 30 m.
+- **Cause:** `step` (`play/src/main.rs`). (1) The body goes in whole steps of 1/120 s and is drawn where the last one left it; what is left of the frame's time (`player.owed`) is not drawn. A frame thus shows
+  2 steps, but at times 1 or 3. (2) The camera's height is eased after the body, as meant for stairs, but only while it is less than half a body height behind; beyond that it is put on the body at once,
+  and the easing begins anew. The figure is drawn at the feet without easing (`play/src/figure.rs`), so in a fall figure and camera also move against each other.
+- **Fix wanted:** one place that says where the body is *drawn*: between its last two steps, by the time left over; figure, camera and what is carried all take it from there. The easing is for
+  steps and stairs underfoot only, never for a fall, and never ends in a jump. For looks only: the engine's steps and the recordings stay as they are.
+- **Check wanted:** falls, stairs and walking, at every size and at 30, 60, 144 and uneven frame rates: the movement drawn per second never goes back and forth, and camera and figure stay together in a fall.
+
+### G94. Water in a new hole stands 7 mm lower than the puddle it opens onto — open (second round, small)
+
+- **Step:** 7.6. **Seen:** 2026-12-29 in the replay of `target/hand/fix7.jsonl` (seq 16582; `target/hand/keep/r2-fix7.rs`), not by the user: nothing of it shows in the picture (`1798547154.png`).
+- **Expected:** water that is joined stands at one height.
+- **Measured:** the puddle at -8.96 cm, the hole beside it at -9.64 cm, with a sheer step of 7 mm between them where they meet. Nothing to a person, but almost half as high as a tiny.
+- **Cause:** the hole is filled to the lowest place on its rim, as it should be (`levels`, `engine/src/water.rs`), but water that was there from the beginning, such as a trial's puddles, "stands where it stood"
+  and does not go down with it.
+- **Fix wanted:** what is joined stands level, whoever let the water in. To be solved with G89 (a lake beside a lake), where the same is wanted.
+
+### G95. The stump of a felled oak says "waits: unsupported attachment" — open (second round, small)
+
+- **Step:** 7.7. **Seen:** 2026-12-29, picture `1798547187.png`: at 170.2 s "oak stump, waits: unsupported attachment", a second later "something is in its way (occupied)", which is right: the felled crown lies on it.
+- **Expected:** words that say what is the matter (as G27 and G30 wanted of theirs).
+- **Cause:** `assemblies` (`engine/src/live/growth.rs`) stops at the first thing that rests on the stump and is not mounted there, before it is asked what is in the way. Its other refusals too are the engine's own words
+  ("missing rider", "a cut rider waits").
+- **Fix wanted:** say it for whoever plays, by name: "waits: Growing oak lies on it"; and look through all the reasons for growth to wait at once, not this one alone.
+- **Seen again:** 2026-12-29, step 12.2, `target/hand/keep/r2-g95-willow.png`: the willow's stump "stopped: unsupported attachment" as long as the felled tree lay with its sawn end on it
+  (it `rests_on` the stump); with the tree carried away it said "nothing is in its way now". So plain words would be "the felled tree still lies on it".
+
+### G96. The deck of a felled oak stays in the air on the side of its bough, held by nothing — open (second round)
+
+- **Step:** 8.4. **Seen:** 2026-12-29 by the user, picture `1798547755.png` (`target/hand/keep/r2-g96-deck.png`): "the deck stayed attached, the rest came down". `target/hand/fix8.jsonl`, seq 11628.
+- **Expected:** by the list, that oak, deck, rope and house all come down. The oak did (G33 is mended), rope and house lie on the lawn.
+- **Measured** (`target/hand/keep/r2-fix8.rs`, replay with 0 differences): the deck went over with the oak, keeping its exact place on the bough, and is now 97 degrees from upright, 0.97 m up. It is
+  no longer mounted: that relation is gone since the cut, only "rests on the oak" is left. Nothing is under it: moved straight down in the measurement it gets free of the oak at once and touches nothing of it
+  60 cm down. Still `World::stands`, `none_unsupported` and `nothing_falls_further` all call it settled, and it was there still 54 s later.
+- **Cause, two things:** (1) the deck's mount is declared to end when either end is cut (`cut ends`), wherever the cut is, here 40 cm below the bough. (2) So it should have dropped, but `fall`
+  (`engine/src/live/falls.rs`) takes what neither stands nor drops for "held between faces too steep to lie on", even if there is but one face and nothing opposite. Not traced: why the
+  asking for its drop finds none; most likely its body, touching the bough along its whole face, counts as caught on it.
+- **Decided by the user (2026-12-30):** what is mounted stays mounted as long as the piece it is mounted on keeps that place (`on_cut` by anchor, as I3 has it for others). Then the deck goes down with its bough as here, but is
+  really fastened, and falls when its bough is sawn off or it is untied. Rope and house, only laid on, fall off as now.
+- **Fix wanted in any case:** wedged is only what is held from two sides; what lies against one steep face falls. The laws have to ask that too, or they pass over it.
+- **Check wanted:** every element that can be mounted or laid on another, the lower one felled eight ways: each thing is fastened, or borne from below, or on the ground.
+
+- **Not a finding, decided by the user (2026-12-30):** soil put on a door with the shovel stays on it as a lump (`fix5.jsonl`, seq 22238 and 22394, undone). Not to be
+  mended, since `B` goes from players (I4).
+
+### G97. Black spots at the foot of a wall that stands flush in the hole dug for it — open (second round), only looks
+
+- **Step:** 9.4. **Seen:** 2026-12-29, picture `target/hand/keep/r2-g97-spots.png` (`fix 9b`): one black spot left and one right of the door, between the wall's
+  foot and the grass, some 10 to 20 cm wide.
+- **It is no hole.** The ground is whole there and one stands on it as elsewhere. The surface drawn there has normals that point into the ground, so it is lit
+  from behind (`target/hand/keep/r2-g97-map.rs`: in cells of 6 cm just at z 722.4 to 722.6 and z 725.65 to 725.95, the two places in the picture).
+- **Cause:** `front-ground` digs a hole and `wall-left` and `wall-right` fill it, with the same front face to the hundredth of a millimetre (x -248.0). Between the
+  two the engine reckons a surface that is not there: along the plane the ground is solid by 0.008 mm only. If that plane also lies on the grid of the chunk's corners, the
+  surface is taken to run along it for a few triangles where the grass meets the wall (`net` and `sharpen`, `engine/src/chunk.rs`).
+- **How often** (`target/hand/keep/r2-g97-flush.rs`: a hole filled by a block, on 36 slopes, only the visible foot counted): flush and on the grid, wrong on 35 of 36 slopes,
+  some 50 cm² each; flush and on half a cell, on 9; flush and beside the grid (13 mm), on none; standing out by 1 to 5 cm, on 0 to 3, under 1 cm² in all.
+  Plans are given in round numbers, so it is to be expected with other buildings too.
+- **Fix wanted, for all strokes:** a seam between two strokes that touch is no surface. Either the distance is reckoned as solid through where what is added touches what is there
+  (`Op::Add`, `engine/src/edit`), or a chunk does not take a corner as near to the surface as this for a place where it runs. Moving the walls of this one plan is no fix.
+  The first changes what the engine computes: `engine/tests/machines.rs` is then to be recorded again.
+- **Tests:** the kept trial as a law: blocks flush in their holes, on and off the grid, on many slopes and at every level: no triangle's normal points into the solid.
+  G84's dark holes round the door may be related; not measured.
+
+### G98. A daisy one stands on is drawn five times as wide as it is — open (second round), only looks
+
+- **Step:** beside 9.4. **Seen:** 2026-12-29, pictures `target/hand/keep/r2-g98-a.png` and `r2-g98-b.png` (`fix 9b`): a large pale thing between the shoes. The tester:
+  it happens when stepping on a plant. That is right.
+- **Measured** (`target/hand/keep/r2-g98-daisy.rs`, the daisy at -243.475, 724.987): some 4 cm wide by itself, drawn 18.3 x 17.9 cm where the tester stood
+  (`fix9b.jsonl`, seq 26982 to 29563, and 22973 to 23575: 1 to 3 cm from its foot); 5 to 11 cm wide with the body 5 to 25 cm off.
+- **Cause:** what grows near a body is bowed away from it (`bent`, `play/src/surface.wesl`, and the same in `surface_prepass.wesl`), but each corner by itself: its
+  direction and strength are reckoned from where that corner is, not from the plant's foot. Under the middle of the body every petal goes its own way, up to 8 cm
+  outward. A corner carries only its height above the foot (`to_bevy_with_scatter`, `play/src/chunks.rs`), so the shader does not know where the foot is.
+- **Fix wanted, for all that is scattered:** a plant bows as one, about its foot: one direction and one strength for all its corners, so each corner has to carry
+  where its foot is. It then lies down whole, at its own size. Straight under the body the direction is any, but one (by its seed, or the way one walks).
+- **Test:** every kind of scattered plant, with bodies at many distances and sizes: bowed, no two of its corners are further apart than they were, within a tenth.
+
+### G99. A saved world whose own tile is not at (0, 0) is opened as another — open (second round), small
+
+- **Found:** 2026-12-29, while looking into G98. `fix9` and `fix9b` have one tile, (-4, 11). The window takes a save's tiles only if one of them is at (0, 0)
+  (`save_tiles` in `open_own`, `play/src/main.rs`); else it opens the garden at (0, 0) and leaves the save's tiles out, without a word. Tile (-4, 11) was wilderness then:
+  same ground (0 differences in the replay), but other flowers, and the engine's own opening of the same file shows another world than the window does.
+- **Not tried:** what is written when such a world is saved; by the code the tiles it was opened with, so its own would be lost.
+- **Fix wanted:** a save is opened with its own tiles, wherever they lie; the module named on the command line, or the garden, only where a save has none.
+- **Test:** a save with one tile away from (0, 0), opened by the window's own way and saved again, has the same tiles.
+
+### G100. A design just kept has the name of an older one, and `F2` offers the older one first — open (second round)
+
+- **Step:** 10.3. **Seen:** 2026-12-29, picture `target/hand/keep/r2-g100-local-1.png` (`1798556296.png`); `fix10.jsonl`, seq 14058 to 17225. The tester kept three blocks of
+  58 cm side by side ("kept as local-1, 3 steps", `1798556176.png`), chose `local-1` and had three blocks of 1.12 m built, one behind the other and the first under the lawn.
+- **Cause:** there are two designs called `local-1`. What was built is the one of the first round (`6bf7067d...`, the buried design of G60, kept 2026-12-26 with the origin still
+  wrong); the new one is `e154d031...`, and it is right: three blocks side by side, their feet 6 to 8 cm in the ground as they were set. `keep` (`play/src/build.rs`) looks for a free name in
+  `made/blueprints/` only. The folder of the old one was removed at the end of its session, as the test list said, but its entry in the Gallery (`catalog/`) stayed, and
+  `F2` lists the Gallery. The list has nothing by which to tell two of one name apart, and sorts them by their hash, so which comes first is chance.
+- **Seen beside it:** the first step of the old design lay wholly underground and was passed as there already (seq 14131).
+- **Fix wanted:** a name is free only if neither the folder nor the Gallery has it. And where two designs do have one name (another's, or a newer version), the
+  list says which is which: when it was kept and by whom, the newest first. Is a design taken away, it goes from both places; there is to be one command or key for that.
+- **Tests:** a design kept, its folder removed, another kept: another name; two of one name in the Gallery: the list tells them apart, the newer first.
+- **For the test list:** its last line of session 10 removes the folder only, which is how this came about. The five entries `local-1` to `local-4` were taken out of the
+  Gallery on 2026-12-29 with the user's leave and lie in `target/hand/keep/r2-g100-designs/`. Two other names are there twice as well:
+  `hill-stairs` and `a home behind the hill-stairs`, each in two versions that the list does not tell apart.
+
+### G101. `F4` says "there is nothing instead of stone at (30.63, -0.03, 46.60)" — open (second round), small, only words
+
+- **Step:** 10.4. **Seen:** 2026-12-29, pictures `target/hand/keep/r2-g101-words.png` and `1798557565.png`. The refusal itself is right (blocks 30 and 11 cm off), but the
+  sentence is hard to understand, gives a place in the world nobody can find, and is the same for 30 cm as for 11 cm off.
+- **Fix wanted:** plain words with what to do, as "your block is 11 cm too far to the right: it may be 10 cm off at most"; if there is no block near, "no stone is there yet".
+  The missing part could show in the outline. With G95: look through all such messages.
+
+### G102. Beside a hole dug by a person, the pebbles stand in ragged pits — open (second round), only seen as a tiny
+
+- **Step:** 1.1. **Seen:** 2026-12-29 by the user ("the mud shows distortions"), as a tiny on the bank of the pond beside three strokes of the shovel:
+  `target/hand/keep/r2-g102-pits-a.png`, `r2-g102-pits-b.png`. No pebble hangs in the air any more, so G9 itself is right.
+- **Expected:** a pebble sits in the soil without a gap, or is gone and the ground is closed over it.
+- **Measured (replay of `fix1-2.jsonl`, 0 of 5086 differences; `target/hand/keep/r2-g102-pit.rs`, a strip of 1.2 x 1.7 m):** where the soft rim of the
+  brush lowered the soil by 0.2 to 2 mm, 8 of 8 pebbles are partly eaten away (26 to 82 % of the stone is left) and stand in a pit up to 6 mm wide and
+  4 mm deep. Where it was lowered by more, all pebbles are gone; 4 of them, all at 6 to 7 mm, left an empty pit. Four more have a small gap though the soil above their middle was
+  not lowered.
+- **Cause:** the mending of G9 (`loosened`, `LOOSE` = 3, `engine/src/edit.rs`): a loose stone is taken three times as fast as the soil, **from all sides, from below too**.
+  So in the rim it shrinks inside its bed, and the bed stays open. The walls are ragged because the distance jumps there, from up to 6 mm of air to 0.5 mm of
+  soil within 1.5 mm (`r2-g102-walls.rs`): the soil's own distance still counts from the old surface, not from the wall of the pit. So where the surface runs
+  between two points of the grid is guessed wrong.
+- **Not explained:** the pale blue patch in the empty pit beside the figure (first picture). There is no water there; perhaps a hole in the drawn surface.
+- **Fix wanted, general:** a loose stone goes **whole or not at all**: with it goes its bed, filled up with the soil around it; what stays is not touched. Then
+  nothing can shrink in its bed, and no pebble hangs either. Check over all areas with loose stones, at several depths of the rim: no air under the new
+  surface that was not there before.
+
+### G103. A server started again writes over its recording, and says that the areas are no longer ann's — open (second round), small
+
+- **Step:** 13.4. **Seen:** 2026-12-30, the user's terminal and `target/hand/fix13.jsonl`.
+- **The recording:** the server started with the same `--log` begins the file anew, so all that was recorded before the restart is gone (`ActionLog::create` in
+  `net/src/server.rs`). The window does better: it takes the next free name (`fix1-2.jsonl`, `play/src/main.rs`).
+- **The words:** "0 of its areas are ann's now: everyone may dig, build and cut there". It counts only what was newly given (`make_public`, `net/src/bin/server.rs`). The area
+  is still ann's, as the save shows.
+- **Fix wanted:** the server takes the next free name too, by the same function. And it says what is so: "its area is ann's".
+
+### G104. While the server is gone, the others stand frozen where they last were, and nothing says so — open (second round); the tester saw one of them not at all
+
+- **Step:** 13.4. **Seen:** 2026-12-30 by the user: "bea sees ann but ann doesn't see bea when the server is down". No picture from the break; `1798617846.png` and
+  `1798617852.png` are from half a minute after it, and there each sees the other.
+- **Measured (`target/hand/keep/r2-g104-down.rs`, a server and two players without windows, stopped four times, standing and walking, for 10 s each):** both copies keep
+  both players all the time. The other stays where they last were as the server went, wherever they walk meanwhile. So that bea was **gone** from ann's window
+  could not be made to happen again.
+- **Likely, not known:** ann did not move in the break and so was where bea saw her. If bea walked, ann had her at her old place, perhaps out of view. To be asked of the
+  user: was bea nowhere, or somewhere else, and did ann's top lines say "with bea" or "alone here"?
+- **Fix wanted:** while the server is gone, the others are shown as not reachable (pale, "last seen here"), the same way in every window. That one can't know where they
+  are is right; that it looks as if they stood there is not.
+
+### G105. On a slope the other players' feet hang in the air; only one's own are fitted to the ground — open (second round)
+
+- **Step:** beside 13.4. **Seen:** 2026-12-30 by the user, both windows at once, `target/hand/keep/r2-g105-feet.png`: ann on a round heap of soil. In ann's window
+  one leg is bent and each shoe lies on the slope; in bea's window ann stands with both legs straight, and one shoe is in the air.
+- **Expected:** everyone sees a person stand in the same way.
+- **Cause (read in the code):** the ground under the shoes is looked for only for one's own figure (`follow_ground`, called once in `animate`, `play/src/figure.rs`). For the
+  others it is done only when they sit (`sits`). Where ann stands is the same in both windows; only how the legs are drawn differs. It is not in the
+  recording and touches nobody's game.
+- **Fix wanted:** the same call for every figure near enough for its feet to be seen (`FEET_SEEN`, as for those who sit), so one rule for all figures. Six places are
+  looked at for each figure and frame, so what it costs with many players near is to be measured. Player-made characters are not fitted at all today,
+  not even one's own: to be done with it, if their legs allow.
+
 ## Common causes
 
 The user, 2026-12-25: these are to be solved **in a lasting way, not one by one**. So where findings share
@@ -1394,6 +1888,66 @@ is as it was, and the step says so.
   refined, as the hillside house was. Not by hand with `B`, except in special cases to be defined much later. How it was done, what works
   and what is missing: `docs/BUILD_BY_DESIGN.md`. Findings about digging by hand (G1, G9 and others) weigh less after this.
 
+- **I3, an AI that tidies up what looks untidy (wish of the user, 2026-12-29, at 5.2; for a later session):** visual flaws as in G84 are to be cleaned up so that a
+  thing looks clean by itself. Not planned yet. To start from:
+  - What a rule can do, a rule should: flush with the wall, no gap at a joint. That holds for every element, costs nothing and is the same on every machine.
+  - The AI for what no rule sees: it is shown pictures of the place from near and says what is wrong, as `plateau` shows Claude pictures of an area it has made.
+    What it changes are ordinary actions or a new version of the element, so they can be undone and replayed. By I2 the player approves them.
+  - To be decided: whether it runs by itself after placing and building or when asked; how much it may change (joints only, or the thing itself; G40: a made
+    thing keeps its shape); whose model calls these are (on the subscription, never billed by the API).
+
+- **I4, no `B` for players (the user, 2026-12-29, at 5.3; for the further development, goes on from I2):** "I think we have to get rid of B for players." Who can
+  carve doors, wood and stone makes little fragments, and each would have to follow the rules of a thing of its own: fall, be picked up, float. Unless there is an
+  obvious way for them to become things of their own once they are off what they came from, the complexity may be too high.
+  - **What there is today:** a part carved off that is large enough does become a thing of its own (own weight, falls, can be carried, `derived_from` what it
+    was; `engine/src/live/partition.rs`, `falls.rs`). Three cases do not: **crumbs**, under a hundredth of the thing or a few cells, stay with it
+    and may hang in the air (`coming_away`); **loose ground** never falls, by decision (`WORLD_PLAN.md`, "Does terrain fall when undercut? No"); and thin
+    splinters still joined to it stay (5.3, `1798536438.png`). G72 to G74 are of the same kind: what a cut leaves is where it goes wrong.
+  - **Decided by the user (2026-12-29):** the brush (`B`, add and carve) goes from players, and the saw's `K` stays: one straight cut normally gives two whole
+    pieces and no crumbs. The engine keeps carving, since the steps of a design are made of it; there each step can be checked for crumbs before
+    it is approved. Not to be done during the test.
+  - **Digging stays possible, but otherwise (the user's idea, to be discussed after the test):** not with a few geometric shapes, which can leave soil hanging.
+    Perhaps a tool with which the player **outlines** the dig, and the AI is responsible for the digging itself. The same for caves and tunnels.
+  - **To be asked then:** how one outlines a cave or a tunnel, which has no outline on the ground (its mouth, its way, its end?); whether every dig needs the
+    AI, or the engine works out a plain pit from its outline and depth; the check that no ground is left hanging, which either needs; what a tiny
+    outlines at its size; whether the workshop mode (`U`) keeps `B`.
+  - **Changes with it:** core requirement 2 in `AGENTS.md` (sculpting and digging stay, but not by hand), digging in `ISLAND_PLAN.md` (I5),
+    `docs/BUILD_BY_DESIGN.md`.
+  - **For the test:** findings about `B` alone (G74) weigh less from here on, and so do steps that only try the brush.
+
+- **I5, agreed standards for categories of things (the user, 2026-12-29, after session 12; for the further development):** for players to add things (car, tree,
+  boat, copter, brick house, pond) there should be a minimum contract, agreed by consensus, of the traits and behaviours of each category. What keeps the
+  standard is easy to add and fits the world. Who wants a new category in the category catalogue has its standard contract reviewed.
+  - **What there is today:** one WIT contract for every element (`sdk/wit/region.wit`): seats, controls, holds, parts, how parts are fastened, kinds of relation.
+    The Gallery reads from the module what it offers (`capabilities`: seat, control, climb, opens ...), and an entry can carry tests, to which a remix
+    is held too (`trial::Tests`, `revision::inherit`). Tags are free words: nothing says what a "boat" must be able to do.
+  - **Claude's proposal, not decided:** the WIT stays one for all, and a category is **data** on top of it: the traits it asks for, and tests that are run (a boat:
+    has a seat and a control, floats level with one aboard, moves when worked, is dry inside). A WIT can say only that a function is there, not that
+    a thing floats. Standards are made of small **traits** (floats, seats someone, can be sawn), so that an amphibian keeps two, and trait has to fit
+    trait, not every category every other. The engine never asks for the category: what a thing does goes on following from its parts (phase N).
+    Standards are fixed by version (`boat 1`, `boat 2`); what keeps none may still be made, and is called unsorted.
+  - **The user, the same day: it could be as simple as** "a house has to be within certain dimensions and can be owned by one or more people". So a standard
+    starts with a few plain rules: how large, who may own it. Tests like those above come only where a category needs them.
+  - **Asked by the user, the same day: would a standard say "can be destroyed by a passing hurricane"?** Claude's proposal, not decided: three questions, three places.
+    *Whether it breaks* follows from the thing (weight, the face it shows the wind, how it is fastened), the same rule for all, never from its category. *What it
+    must stand* may be in the standard, as a number that is tried ("a house stands in 30 m/s"). *Whether storms may destroy at all* is for the rule book of the
+    world or the tile, as with who may cut what. Today: a wind in the rule book (`Strengths::wind`, at most 60 m/s each way, does not change by itself), which pushes
+    sails and things with parts; not houses or trees, and nothing breaks by a load. A house built by a design could be built again by it.
+  - **The user's example of a good rule, the same day: "has a roof that is fitted so no rain can come in".** It says what is wanted, not how it is made, and can be tried:
+    lines from the sky, straight and slanting, must not reach the floor of the rooms, but for a strip at doors and windows; where one does, the place is shown.
+    Worked out by the engine, no AI needed. Needs: that the game knows what a room is and what belongs to the house (as for size and owner); how fine a
+    crack counts, by the size of who lives there. There is no rain in the game yet; the check does not need it.
+  - **Decided by the user (2026-12-29): how standards grow.** Step by step: start with a few rules, adjust them as findings and issues turn up. By consensus.
+    And **nothing that exists is made to follow**: a thing keeps the version of the catalogue it was made by, and is brought to a newer one only if its owner wants it.
+    Goes with what is planned for entries (`WORLD_PLAN.md`, X: a newer fix is offered, not forced). Claude's proposal for the way, not decided: a finding, a
+    proposed rule, a run of it over all that exists (how many would no longer keep it), agreement, a new version.
+    **To be solved first:** a thing can keep its standard only while the engine still runs it, and today a module built for an older contract is refused (`AGENTS.md`,
+    "One contract", until the catalog, X). Mendings of the engine itself (as G72) reach everything, old things too.
+  - **Missing for it:** the tests know waiting, sawing, carving, pressing, a guest and a stone, but not sitting, working a control, deep water, or meeting another thing.
+    A brick house is a design today and a pond an element that opens the ground: a category must be able to hold either.
+  - **To be decided:** who agrees (until there are players, the admin, as the Gallery's approval was decided 2026-12-06; votes later?); whether a standard only
+    recommends or is needed to enter the shared Gallery; how many examples a new category must bring.
+
 ## Suspected before the test, to be confirmed by it
 
 - **S1, step 3.5:** a sawn bench half, sawn again, may give a piece heavier than itself (33 to 35 kg
@@ -1424,3 +1978,25 @@ is as it was, and the step says so.
 | 8 | done 2026-12-25; 8.1 right with hashes (the tester's terminal), see G49, G50 and D22; the commands of 8.11 up to `review` tried beforehand outside the window: right; 8.2 right (`1798224432.png`); 8.3 right: upgraded (`8.jsonl`, seq 6074), a weeping willow in dry ground about 3 s later; 8.4 right: paused, let go on, paused again (seq 7161, 7697, 8470, `1798224527.png`), see D23; 8.5 the willow taken away (seq 9905), nothing reported left behind; 8.6 not in the recording (a refusal leaves no line), nothing reported against it; 8.7 the oak stands on the water: G51; 8.8 right (seq 13763); 8.9 fails by G51, upgraded with the notch kept (seq 15311), no bough; right with the oak in the water (replay), and by hand in `target/hand/8b-oak.plateau` (`8d.jsonl`, seq 1200: the bough came "a second or two" after `Enter`, no fault: the module waits 60 ticks, the work itself is 0.1 s for the upgrade and 0.03 s for the bough in the replay); 8.10 the old oak came back with `Ctrl+Z` (seq 33355), making it anew not tried; 8.11 right by the tester's terminal (2 tests kept, "Oak Tree -> Red Oak", published as `0b214d4dc4ae`); 8.12 `my-oak` is offered first (`1798225488.png`), see G52; no upgrade in the recording by seq 23490; 8.13 fails: G53; 8.14 became Nimble Tiny (seq 18774), what `Shift+L` said is not in the picture, yourself again at seq 25068; 8.13 then the Red Oak found and placed by `Tab` (seq 31887); the tester says ok. Not in any recording: `Enter` for the Red Oak in 8.12, and `Ctrl+Y` of an upgrade (8.10; right in the replay of 8.9). `made/elements/my-oak` still there |
 | 9 | done 2026-12-26; 9.1, 9.2 and 9.5 right (`9.jsonl`, seq 5696; `1798274377.png`): 48 steps, laid exactly on the site's own origin and turn (-246.0, 56.04, 724.0; 1), 0 of 48 done, the nine steps of the stairs at no cost; 9.3 seen by its outcome only; the lines of the estimate (9.4) not pictured; 9.6 and 9.7 right (seq 11078 to 13314, nine steps found, then built); 9.8 right as far as it went, see G55; 9.9 right (saved at 13 edits, closed, `9-2.jsonl` went on at `lintel`); see also G54; 9.10 right (48 of 48, seq 15732, the last 13 with `Enter`); 9.11 right from near (`1798275242.png`, `1798275301.png`), from afar see G57; 9.12 right (door opened, in the room at seq 16652); 9.13 sat on the bench, light leaks not yet reported; 9.14 lamps moved and three niches dug (seq 20746 to 23582), see G56; 9.15 right: saved at 10:00 with 66 strokes and 7 things, all there after the restart (`9-3.jsonl`), the lamp of G56 still in the rock; 9.16 to 9.18 tried beforehand without a window up to the keeping of the design: right, but by hand see G60 (`9b.jsonl`); kept again from its foot all is right: outline on the lawn (`1798276421.png`), first block with `Enter`, the rest with `F3` (seq 17681 to 18473, `1798276444.png`), a second project given up after one block, which stays (seq 20907, `1798276500.png`); 9.19 left out: building by hand is no longer the way (I2); 9.13 no light leaks reported |
 | 10 | done 2026-12-26; after the last restart bea placed a car and ann saw it (both windows: 12 elements) (`10.jsonl`); 10.1 right (pictures `1798276950.png`, `1798276954.png`); 10.2 right (seq 7142, 8.50 m); 10.3 right: digging and placing refused inside (seq 9256 to 10648), placed outside (11089), the oak refused to be felled into the plot (14972, 15974) and felled the other way (16220), see G62; 10.4 right: allowed (17975), bea dug (18464), taken back (19581), refused (19720); 10.5 right: locked (21255), let go and carried by bea (22068), locked again, `G` and `K` refused (22774, 23129); 10.6 see G61 and D29; bea left (27937), ann felled a log and a willow and dug (29441, 30077, 30773), see G64; bea could not come in again: 10.7 fails by G63; 10.8 the server stopped and kept the world, ann's window waited as it should (`1798277737.png`), see G65; ann back in the restarted world (`10b.jsonl`), all there but the plot: G66; bea in too (seq 1669), so 10.7 right after a restart; 10.6 right with a lamp: lit at tick 62652, out at 62952, 300 ticks, in both windows at once by the tester; 10.8 right the second time (`10c.jsonl`): both windows came back by themselves in the same world at the same tick, 65565, see G67; 10.9 no window ever said its copy came apart (none of the terminals shown) |
+
+### Second round (`docs/HAND_TEST_FIXES.html`, step numbers of that list)
+
+| Session | State |
+|---|---|
+| 1 | done 2026-12-29 (`fix1.jsonl`, `fix1-2.jsonl`); 1.1 right by the tester, no pebble hangs in the air, dug on the bank of the pond instead of the lawn, but see G102; 1.2 right (stone bare 78 cm down after two strokes, then refused ten times with the words why); 1.3 right by the recording (two strokes back, two again, seq 4833 to 5389; whether the hand was empty is not recorded); 1.4 right (`1798479610.png`, seq 20830: the hole is 2.8 m wide for a ball of 2.55 m, the soft edge added; the log whole, still borne by the lawn); 1.5 right (what was read of the log is in the same picture); 1.6 right by pictures from sessions 10 and 12 (`1798559223.png`: "yaw 345 deg", no empty box, and the lines easy to read on their dark ground, `1798556604.png` also with the pale wall behind them); beside the steps: G69, and small ones for later: G70, G71 |
+| 2 | done 2026-12-28 (`fix2.jsonl`); the tester: most fixes worked. 2.1 nothing reported; 2.2 right for the first bough, the second see G72, a stub see G75; 2.3 nothing reported; 2.4 right (`1798483212.png`: pieces on each other, none hangs); 2.5 right (seq 16499: the piece on it fell as 34 was taken); 2.6 the crown does not stand on a bough with its trunk in the air (`1798483486.png`), but see G73; 2.7 right (seq 68785: over in one, all 151 leaves and strands with the crown, a stump of 49 kg; `1798484123.png`); 2.8 right (`1798484150.png`, `1798484184.png`: the strands hang straight and lie along the ground); 2.9 right (seq 72369, 72593: the trunk aimed at is sawn each time, nothing doubled, nothing unborne); 2.10 the log lay in the ditch, not across it; 2.11 right: both halves in the ditch and the tester with them (seq 48878, `1798483780.png`), nothing left unborne; beside the steps G74. Tried again 2026-12-29 for G75 (`fix2-2.jsonl`): first only the use key or right click, which shakes the tree; then two boughs with `K`: the first right, the second see G72. G75 confirmed by replay |
+| 3 | done 2026-12-29 (`fix3.jsonl`); 3.1 fails by the shirt, see G70, the hands lie on the thighs, the feet look right as far as the text on the screen lets one see; 3.2 first cut made (seq 4710), the halves slide over each other, see G90; second cut right (seq 10129, replayed with 0 differences, `target/hand/keep/r2-fix3-pieces.rs`): seat 12.7 kg and back 4.7 kg, together the 17.4 kg of the half, no sheet on either (weights by the replay, not read by hand); 3.3 right as to the feet, on the lawn with the seat 21 cm lower (`1798545272.png`), the shirt worse, see G70; 3.4 by the recording right: from between the two benches the tester sat on the new one (seq 16033) and then on the sawn half (16387), one after the other; which was aimed at is not recorded; from about 12:56 to 12:59 the left click was gone while carrying (`G` put things down): no finding, the computer's touchpad was at fault, see below the table; 3.5 right where the list aims and at seq 35768 (`1798545681.png`: it leans with the mound), but fails in a quarter of the places and turns on the same mound: level, feet in the air, see G91; 3.6 fails: of three benches on the steep mound (`1798546026.png`) one stands level as the list says, but with a foot 55 cm up (seq 55282, G91), one leans rightly near the top (56119), one is 44 cm in the hill (54908), see G92; 3.7 right, and praised by the user (seq 45392, `1798545856.png`; replayed with 0 differences, `target/hand/keep/r2-fix3-lake.rs`): the hill is cut back down to the lake at 0.25x, no ground hangs over it anywhere (8100 columns asked), and the bench on the mound goes down 5 cm with its ground and stands on all four feet again; the hovering bench of G91 falls over backwards at the same time, as it should have from the start; 3.8 right in the one place pictured as a tiny (`1798545871.png`): water, sand and grass meet without a gap |
+| 4 | done 2026-12-29 (`fix4.jsonl`, replayed with 0 differences); 4.1 no water in boat and car, but pads: G71, G76; 4.2 right (`1798534291.png`); 4.3 right by the recording (the car goes from 33.6 to 31.9 and turns); 4.4 fails: G79, G80; 4.5 right with the boat (log 3 from 19.5 to 16.9), with the car see G77, G78; 4.6 right by the recording: the car gets away from the rowboat; 4.7 stops at the wood and does not sink (`1798534524.png`; "not enough space to grow" there is right, the log is over the tiny); 4.8 right (`1798534935.png`: on the wood, which goes up and down by 3 cm); 4.9 the water from below is one surface, but see G81 and G82; 4.10 right (`1798535427.png`: "now dry, last reading dry"; in the pond 20 ticks, seq 152694 to 152723, then 86 ticks in the hand: together more than the 60 it needs to soak, so it did not go on soaking); 4.11 right (`1798535622.png`, clock 97754 to 98600: against the south wall it stops, the blades stay out); 4.12 much better by the tester's word (set down with its skids on the wall it stood, and flew off again, clock 95532 to 96192), but fails by G83; 4.13 right (`1798535776.png`: the copter is in the crown at 45.3, 4.7, 35.2, its blades and arms through the leaves) |
+| 5 | done 2026-12-29 (`fix5.jsonl`); 5.1 placed once without `O` in the air (seq 4311) and undone, then fitted, in the mouth of the hole and square to it (seq 6134); 5.2 right: it opens towards the tester and shuts (seq 10021 to 10397), but through them, see G85; looks see G84; 5.3 right (`1798536406.png`, `1798536438.png`; two cuts, seq 15091 and 15208, then opened and shut, 15963 and 16243): the notch swings with the leaf and is there when it is shut, planks, straps and knob stay; 5.4 right as to the digging (`1798536465.png`; seq 17532, 17626, 19331, 19428, replayed with 0 differences, `target/hand/keep/r2-fix5-door.rs`): the soil goes, the door's place, shape and cuts are the same to the last figure, the shovel refuses the wood (19229); it opens and shuts after the digging too (the user; seq 97697 and 97789); 5.5 right for a new sign (seq 58016: hung on the wall, upright, its back to it), but never again once taken down, see G86; 5.6 right by the user: the head hangs straight down when the lantern is tilted; 5.7 right (`1798537321.png`; seq 70062: "no room for Post Lantern there: 94.0 cm high, it needs 1.08 m", red, still in the hand); 5.8 right as to the room: laid flat it goes in and stays (seq 70732), but its head is in the stone, see G87; 5.9 right for the lower piece (`1798537472.png`; cut seq 77531, the upper piece fell beside it): "Brass work lamp is a powered base now: it can no longer be used"; the words at the upper piece and at the lawn are not in a picture; in a lamp cut the same way the engine says "this piece of Brass work lamp does nothing by itself" and "there is nothing here to use" (a test of its own); 5.10: the lake lies on free lawn at 41.2, 46.4 with nothing hanging over it (seq 84677, `1798537592.png`); near the block it is refused (`1798537778.png`): "the ground about it rises too steeply: its banks would not reach the grass"; lakes beside lakes: G89; 5.11 right: "scale 0.67x, as large as it may be" (`1798537621.png`; the exact figure is each tree's own), placed at its largest, 0.65x, on free lawn (seq 89125) and still standing 10 s later in the replay, 4 m tall; first offered at 0.25x, the wheel's setting from the lake; four more at 0.39x, one of them in the block, see G88 |
+| 6 | done 2026-12-29 (`fix6.jsonl`, read, not replayed); 6.1 right by the recording: grown in the open gap the tester ends on top of the block (feet at 1.7 m), beside the lidded block on the lawn; 6.2 right (`1798546299.png`: under the lid "not enough space to grow to normal size", still tiny); beside the steps G93 |
+| 7 | done 2026-12-29 (`fix7.jsonl`, replayed with 0 differences, `target/hand/keep/r2-fix7.rs`; the user: completed, nothing reported against it); 7.1 right (`1798546989.png`: the water lies about 15 cm below the lawn, earth showing at its edge); 7.2 right by the recording (begun again with `F9` four times in all, the clock from 0, then at 1x); 7.3 right (`1798547017.png`: grown to 3.7 m with the tester under its crown; the first time they stood in its way, as the list foresees); 7.4 right (`1798547100.png`; stone away, back and away again, seq 12953 to 13436, the puddle full); 7.5 right (seq 14622, `1798547121.png`); 7.6 right (`1798547154.png`: the water 10 cm below the ground beside it, nowhere above the lawn), a small one beside it: G94; 7.7 right: "growth needs a rooted body" does not come (`1798547187.png`), other words that say as little do: G95; 7.8 and 7.9 right by the recording and the replay, no picture: the deck sits exactly on the end of the branch, turned by 30 degrees (`R` twice), and is still there 10 s later |
+| 8 | done 2026-12-29 (`fix8.jsonl`, replayed with 0 differences, `target/hand/keep/r2-fix8.rs`); 8.1 right by the recording: the first time the tester went round the rope 16 mm off, out of its reach of 10 mm, the second time they were drawn to it from 12 mm and climbed onto the deck (at the top 2 cm down again once, never off it); 8.2 right by the recording: deck, rope and house rise together by 93.75 cm; 8.3 right by the recording: as a tiny up the trunk from the ground, 17 cm at a stretch, and down again; 8.4 the oak falls over with all on it, rope and house on the lawn, but the deck see G96. The puddle that stands over the lawn with a sheer side in `1798547535.png` is the prepared world's, a square of level water set on sloping ground, not the game's |
+| 9 | done 2026-12-29 (`fix9.jsonl` and `fix9b.jsonl`, replayed with 0 differences, `target/hand/keep/r2-fix9.rs`; the user: done, looks good); 9.1 right by the recording: no step is built in the 22 s as a tiny (clock 2602 to 3901; the words on the screen are not recorded); 9.2 right: `wall-left` follows 1.5 s after the tester is a person again; 9.3 right: stopped after 18 of 48 steps, grown twice in the gap (seq 6948 and 7894), both times to 1.70 m, set on the stair beside it (up 40 and 60 cm) and clear of stone and hill; the way up may pass through the edge of a stair, as sizes on the way do not decide (G54); 9.4 walked backwards from 17.6 m to about 89 m off with the house in view, and back to the door; the tester: it looks good, but for two black spots at the foot of the walls, see G97; beside the steps: through the door, onto the roof, as a tiny down the chimney into the hearth, and grown there onto the bench, clear; a daisy drawn far too large under the feet, see G98 (and G99) |
+| 10 | done 2026-12-29 (`fix10.jsonl`, read, not replayed); 10.1 right (three blocks in one row, `1798556176.png`); 10.2 the first time right (the same picture: "kept as local-1, 3 steps"), the second time not known: the tester is not sure what was said, but nothing was kept twice; 10.3 fails: the `local-1` of the first round was built, see G100; done again with the new one it is right (`1798556604.png`, seq 35917 to 36200: three blocks of 58 cm in a row as they were set, their feet 6 to 8 cm in the lawn, none there already); begun a third time (seq 90124) for the rest: 10.4 right (`1798557565.png`: a block 30 cm off does not count, seq 91650; one 11 cm off neither, `1798557612.png`, seq 93830; the words see G101); 10.5 right (`1798557647.png`: 5 cm off to the side and 5 along, "it is there already, and counts", seq 95805 and 96544); 10.6 right (`1798557674.png`: `put-3` built by itself, seq 97183, finished) |
+| 11 | done 2026-12-29 (`r1.jsonl`, replayed with 0 differences, `target/hand/keep/r2-fix11.rs`; no picture); 11.1 right by the replay: the crown lies on the sand, 72 degrees from upright, the stump stands, the trunk floats in the sea 35 m off, where the recording carries it (it lies 60 cm thick, some 3 to 5 cm out of the water at its top); nothing is unborne and nothing would fall further; 11.2 right: 1.02 m/s walking and 2.68 running, just what the Strong Person's own numbers say (G20 was 5.8 cm/s); beside the steps the tester carried the crown (325 kg) and half of the bench elsewhere, both came to lie |
+| 12 | done 2026-12-29 (`fix12.jsonl`, replayed with 0 differences, `target/hand/keep/r2-fix12.rs`); 12.1 right (run without the tester: none refused, none asks for a hash, seven times "passes test", none both new and kept); 12.2 right (`1798558435.png`: "in a puddle: in 2 pieces, one is a willow stump", never "gone"; the tree fell away from the tester, its sawn end on the stump, its crown on the ground), the reason given see G95; 12.3 right (`1798558571.png`, seq 8912: it lies on the ground from 25 cm beside the water on, its sawn end some 20 cm out over the puddle's edge, none of it in the water or held by it); 12.4 right by the recording (`fix12b.jsonl`, seq 2272, `target/hand/keep/r2-fix12b.rs`: the oak at 0.58x planted on the floor under the water; no picture of the ghost itself); 12.5 right (`1798558676.png`, `1798558705.png`: "it passes all 5 of its tests", then "an oak with a new bough" at 53.2 s); 12.6 right (`1798559153.png`: "looks different: its colours", in a green frame, the top ball rust-brown before `Enter`; the list's own `sed` line colours that one ball only, not the whole crown); 12.7 right (`1798559223.png`: "PLACE: Red Oak" first of 6; upgraded at seq 5370 of `fix12c.jsonl`); 12.8 done by the tester, and both `my-oak` entries taken out of the Gallery (`target/hand/keep/r2-my-oak/`) |
+| 13 | done 2026-12-30 (`target/hand/keep/r2-fix13.plateau`, `r2-fix13-after-restart.jsonl`; what came before the restart is not recorded, see G103); 13.1 right (`1798617123.png`: "Sleeping acorn"); 13.2 right, with bea's plot instead of ann's (the same picture and `1798617125.png`: "your plot, for good", and ann reads that only bea builds there); 13.3 right (`1798617305.png`: ann had dug twice, bea came in and stood at 32.790, 47.338 as before); 13.4 in part: both windows came back by themselves, and what ann did meanwhile (soil added, seq 2) and all four holes are there; but the server was gone for about 12 s, not for over a minute, and from bea nothing done meanwhile arrived, so done again: gone for about 3 minutes (09:00:15 to 09:03:32), both windows came back by themselves, all of the 5 changes by ann and the 4 holes by bea are there (`r2-fix13-second-restart.jsonl`), three undos by bea took back only what bea had done, and both windows show the same 14 changes (`1798617846.png`, `1798617852.png`), but see G104; 13.5 right (both to the millimetre where they were, ann only 20 cm higher on the soil that ann added; the fence is there, `1798617482.png`, `1798617484.png`) |
+
+Not the game's, 2026-12-29: the left click was gone during session 3. The game takes `G` and the left click for the same thing while one carries (`carry_input`, `play/src/main.rs`), and
+no click came in. The touchpad's left button was stuck: the system took it for held down with no finger on it, so no new press counted, until its driver was started anew at 12:59:26 (found in another
+session). It still worked in the game at the `Place` of seq 15235, about half a minute before the first `Grab`. Should it come back with the touchpad in order, it is to be looked into again.
