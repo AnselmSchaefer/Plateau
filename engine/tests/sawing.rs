@@ -2,6 +2,7 @@
 //! group 9): each bit of it, wood and leaf, is in one of the pieces only, however many cuts it has seen,
 //! and what is left of a limb is sawn off as the limb was. Asked of every element there is.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use plateau_engine::body::Body;
@@ -12,7 +13,7 @@ use plateau_engine::mesh_sdf::MeshSdf;
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
 use plateau_engine::scene::instance_local_to_world;
-use plateau_engine::{Limits, Material};
+use plateau_engine::{Limits, Material, laws};
 
 const PERSON: f32 = 1.7;
 
@@ -105,8 +106,16 @@ impl Piece {
     }
 }
 
-fn pieces(world: &World) -> Vec<Piece> {
-    world.placed.iter().filter_map(|p| Piece::of(world, p.id)).collect()
+/// What was just placed, and what came fitted in it (a car's engine, a shovel's blade): things of their own,
+/// which are not sawn as it is.
+fn placed(world: &World, put: &Outcome) -> (u32, BTreeSet<u32>) {
+    let Outcome::Done(put) = put else { panic!("{put:?}") };
+    let fitted: BTreeSet<u32> = put.added.iter().flat_map(|&id| world.pieces_of(id)).map(|(_, piece)| piece).collect();
+    (*put.added.iter().find(|id| !fitted.contains(id)).unwrap(), fitted)
+}
+
+fn pieces(world: &World, but: &BTreeSet<u32>) -> Vec<Piece> {
+    world.placed.iter().filter(|p| !but.contains(&p.id)).filter_map(|p| Piece::of(world, p.id)).collect()
 }
 
 /// Numbers in 0..1, the same every time.
@@ -172,6 +181,25 @@ fn grains(world: &World, whole: &Piece) -> Vec<[f32; 3]> {
     out
 }
 
+/// What a cut leaves of a thing's parts hangs on where each says it is fastened: said in the air, a part is
+/// kept by no piece (a saw bench's sash went as it was sawn). Asked of every element there is, as
+/// `plateau check-element` asks it of the one that is being made.
+#[test]
+fn every_part_of_everything_is_fastened_in_a_solid() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut wrong = Vec::new();
+    let all = all();
+    for module in &all {
+        let el = CompiledElement::load(module, &std::fs::read(root.join(module)).unwrap(), Limits::default()).unwrap();
+        for seed in [7, 8, 9] {
+            if let Err(why) = laws::fastened(&el, seed, &[]).unwrap() {
+                wrong.push(format!("{module}, seed {seed}: {why}"));
+            }
+        }
+    }
+    assert!(all.len() > 20 && wrong.is_empty(), "of {}: {wrong:#?}", all.len());
+}
+
 /// The second bough sawn off an oak came down with a copy of another bough's leaves and end (G72). Any
 /// row of cuts, on any element: each grain of its solid is in one piece only, and each leaf; the pieces
 /// weigh no more than it did, and each says how far it reaches.
@@ -184,10 +212,12 @@ fn whatever_row_of_cuts_it_has_seen_each_bit_of_it_is_in_one_piece_only() {
         let mut cuts = 0;
         for row in 0..if plant(&module) { 6u64 } else { 2 } {
             world.restore(&empty).unwrap();
-            if !place(&mut world, &mut body, &module, if module.contains("spreading") { 0.6 } else { 1.0 }).is_done() {
+            let put = place(&mut world, &mut body, &module, if module.contains("spreading") { 0.6 } else { 1.0 });
+            if !put.is_done() {
                 break;
             }
-            let id = world.placed.last().unwrap().id;
+            let (id, fitted) = placed(&world, &put);
+            let weighed: Vec<f32> = fitted.iter().map(|&p| world.physics_of(p).unwrap().world_mass_kg).collect();
             let whole = Piece::of(&world, id).unwrap();
             let grains = grains(&world, &whole);
             assert!(grains.len() > 200, "{module}: {} grains", grains.len());
@@ -196,7 +226,7 @@ fn whatever_row_of_cuts_it_has_seen_each_bit_of_it_is_in_one_piece_only() {
             let mut done = 0;
             for _ in 0..40 {
                 // At the largest piece, or now and then another.
-                let mut now = pieces(&world);
+                let mut now = pieces(&world, &fitted);
                 now.sort_by(|a, b| b.kg.total_cmp(&a.kg));
                 let at = &now[if dice.next() < 0.8 { 0 } else { now.len() - 1 }];
                 let to = grains[(dice.next() * grains.len() as f32) as usize];
@@ -205,7 +235,7 @@ fn whatever_row_of_cuts_it_has_seen_each_bit_of_it_is_in_one_piece_only() {
                 let id = at.id;
                 let Outcome::Done(Summary { said, .. }) = saw(&mut world, &mut body, id, hit, dir) else { continue };
                 (done, cuts) = (done + 1, cuts + 1);
-                let now = pieces(&world);
+                let now = pieces(&world, &fitted);
                 let what = format!("{module}, row {row}, cut {done} at {hit:.2?} ({said:?}, {} pieces)", now.len());
                 let mut leaves: Vec<_> = now.iter().flat_map(|p| p.parts.clone()).collect();
                 let mut made = whole.parts.clone();
@@ -241,6 +271,10 @@ fn whatever_row_of_cuts_it_has_seen_each_bit_of_it_is_in_one_piece_only() {
                 let kg: f32 = now.iter().map(|p| p.kg).sum();
                 if (kg - whole.kg).abs() > 0.03 * whole.kg {
                     wrong.push(format!("{what}: {kg} kg, {} as made", whole.kg));
+                }
+                let left: Vec<f32> = fitted.iter().filter_map(|&p| Some(world.physics_of(p)?.world_mass_kg)).collect();
+                if left != weighed {
+                    wrong.push(format!("{what}: what was fitted in it weighs {left:?} kg, {weighed:?} before"));
                 }
                 if done == 5 {
                     break;
@@ -291,10 +325,11 @@ fn the_stub_of_a_limb_comes_off_as_the_limb_did() {
     let (mut wrong, mut stubs, mut faces, mut refused) = (Vec::new(), 0, 0, 0);
     for module in all().into_iter() {
         world.restore(&empty).unwrap();
-        if !place(&mut world, &mut body, &module, if module.contains("spreading") { 0.6 } else { 1.0 }).is_done() {
+        let put = place(&mut world, &mut body, &module, if module.contains("spreading") { 0.6 } else { 1.0 });
+        if !put.is_done() {
             continue;
         }
-        let id = world.placed.last().unwrap().id;
+        let (id, _) = placed(&world, &put);
         let from = world.state();
         let whole = Piece::of(&world, id).unwrap();
         let grains = grains(&world, &whole);
@@ -371,8 +406,8 @@ fn the_stub_of_a_limb_comes_off_as_the_limb_did() {
 #[test]
 fn a_second_bough_comes_down_with_its_own_leaves_alone() {
     let (mut world, mut body) = open();
-    assert!(place(&mut world, &mut body, "elements/modules/spreading-oak.wasm", 0.6).is_done());
-    let id = world.placed.last().unwrap().id;
+    let put = place(&mut world, &mut body, "elements/modules/spreading-oak.wasm", 0.6);
+    let (id, _) = placed(&world, &put);
     let from = world.state();
     let whole = Piece::of(&world, id).unwrap();
     // Each bough, aimed at level from outside, by the leaves fastened to it.

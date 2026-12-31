@@ -57,7 +57,8 @@ impl Element for Bench {
         shaft.sweep_tube(&[(point(SHAFT_END, SHAFT, 0.0), 0.04), (point(-0.05, SHAFT, 0.0), 0.04)], 10, true, Material::Wood);
         // The sash: two stiles, two cross pieces, the blade between them, its teeth towards what comes.
         let mut sash = MeshBuilder::new();
-        sash.moving(point(0.0, 0.0, 0.0));
+        // In the one post it runs in, wherever on its stroke it is.
+        sash.moving(point(0.36, 0.0, 0.0));
         sash.tint(118, 88, 58);
         for x in [-0.29f32, 0.29] {
             sash.cuboid(point(x, 0.0, 0.0), point(0.02, 0.42, 0.02), Material::Wood);

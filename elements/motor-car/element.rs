@@ -130,7 +130,7 @@ impl Element for Car {
         }
         // The steering wheel before the driver, its column up from the bonnet (shown only).
         let mut trim = MeshBuilder::new();
-        trim.stiff(point(-SEAT_X, 0.80, -0.70));
+        trim.stiff(point(-SEAT_X, 0.70, -0.68));
         trim.tint(60, 50, 44);
         let mut rim = Vec::new();
         for k in 0..=14 {
