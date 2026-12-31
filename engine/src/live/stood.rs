@@ -36,6 +36,19 @@ const RINGS: u32 = 16;
 const HIGHER: [f64; 9] = [0.0, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0, 2.0, -2.0];
 
 impl World {
+    /// Whatever the save says is in the hand of someone who is not in the world is put down where they
+    /// stood, or back where they had it from, as when they leave: for whoever opens a world for others,
+    /// before anyone comes.
+    pub fn put_down_for_the_absent(&mut self) {
+        let absent: Vec<String> = self.held.keys().filter(|p| !self.players.contains_key(*p)).cloned().collect();
+        for who in absent {
+            let there = self.stood.get(&who).copied().or_else(|| self.held.get(&who).map(|h| Stood { feet: h.from.pos.map(f64::from), yaw: 0.0, size: crate::SIZES[1].1 }));
+            let Some(Stood { feet, yaw, size }) = there else { continue };
+            let mut body = Body { feet, yaw, ..Body::of_size(size) };
+            let _ = self.apply(super::Actor { id: &who, body: &mut body }, super::Action::Depart);
+        }
+    }
+
     /// Where `player` last stood, if they were ever in the world.
     pub fn stood(&self, player: &str) -> Option<&Stood> {
         self.stood.get(player)

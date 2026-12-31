@@ -418,6 +418,7 @@ impl Hall {
         if let Some(log) = &options.log {
             world.set_log(Some(ActionLog::create(log).map_err(|e| format!("{}: {e:#}", log.display()))?));
         }
+        world.put_down_for_the_absent();
         let mut session = Session::new(world);
         session.modules = Some(files.iter().filter(|f| f.placed).map(|f| f.path.clone()).collect());
         if options.watch {

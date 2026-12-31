@@ -338,3 +338,22 @@ fn every_replica_and_a_late_joiner_have_the_same_hold_and_the_same_wear() {
     assert_eq!(bea.world.worn(blade, 2), session.world().worn(blade, 2));
     assert!(bea.world.worn(blade, 2).unwrap().0 > 0);
 }
+
+#[test]
+fn what_someone_who_is_not_there_held_is_put_down_before_others_come() {
+    let mut w = garden();
+    done(&mut w, Action::Become { module: PLAIN.into(), params: vec![], seed: Some(1) });
+    let shovel = done(&mut w, place(SHOVEL_3, [24.6, 0.0, 26.2], vec![0.0]))[0];
+    let blade = w.goes_along(shovel)[0];
+    done(&mut w, Action::Grab { id: shovel });
+    let mut w = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+    assert!(w.held_by("ann").is_some());
+    w.put_down_for_the_absent();
+    assert!(w.held_by("ann").is_none() && !w.is_held(blade));
+    let at = w.find(shovel).unwrap().pos;
+    let away = [0, 2].map(|k| at[k] - body().feet[k] as f32);
+    assert!(away[0].hypot(away[1]) < 2.0 && w.stands(shovel), "{at:?}");
+    // Back again, she takes it up where it lies.
+    done(&mut w, Action::Grab { id: shovel });
+    assert!(w.held_by("ann").unwrap().hold.is_some());
+}
