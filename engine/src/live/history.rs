@@ -288,6 +288,9 @@ pub struct Done {
     pub graph: GraphDelta,
     /// Signed material mass deltas `(player_id, material, delta_kg)` applied by this action.
     pub inventory: Vec<(String, Material, f32)>,
+    /// What parts of things it wore, and by how much (ISLAND_PLAN.md, I5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worn: Vec<super::condition::Worn>,
     /// It settled further what the change before it left unsettled (`Action::Settle`): undone and
     /// redone with that one.
     pub continues: bool,
@@ -367,6 +370,9 @@ pub struct History {
     /// Removed lives stay dormant while they can be undone or put back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) dormant: BTreeMap<u32, super::lives::Record>,
+    /// And how worn what was removed was.
+    #[serde(default, skip_serializing_if = "super::condition::Conditions::is_empty")]
+    pub(super) gone_conditions: super::condition::Conditions,
     pub undo: Vec<Arc<Done>>,
     pub redo: BTreeMap<String, Vec<Arc<Done>>>,
     /// How many strokes were taken out that may come back, ever: what the next is called.
@@ -382,7 +388,7 @@ impl History {
     /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
     /// redone then.
     pub fn push(&mut self, action: WorldAction) {
-        self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new(), unsettled: None }));
+        self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), worn: Vec::new(), continues: false, author: String::new(), unsettled: None }));
         self.pushed += 1;
     }
 
@@ -396,6 +402,7 @@ impl History {
         let mut actions = Vec::with_capacity(tail.len());
         let mut graph = GraphDelta::default();
         let mut inventory = Vec::new();
+        let mut worn = Vec::new();
         let mut continues = false;
         let mut author = String::new();
         let mut unsettled = None;
@@ -410,8 +417,9 @@ impl History {
             actions.push(d.action);
             graph.extend(d.graph);
             inventory.extend(d.inventory);
+            worn.extend(d.worn);
         }
-        self.undo.push(Arc::new(Done { project: None, action: WorldAction::Many(actions), graph, inventory, continues, author, unsettled }));
+        self.undo.push(Arc::new(Done { project: None, action: WorldAction::Many(actions), graph, inventory, worn, continues, author, unsettled }));
     }
 
     /// Where `player`'s last change is among every player's.

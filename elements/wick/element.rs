@@ -55,6 +55,7 @@ impl Lifecycle for Wick {
             forms: vec![form(DRY, "dry"), form(WET, "wet"), form(SOAKED, "soaked")],
             parameters: vec![],
             mature: None,
+            stocked: 0,
         }
     }
     fn initial(&self, _: DefinitionInput, _: u16, now: Context) -> Result<Start, Failure> {

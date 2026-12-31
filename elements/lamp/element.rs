@@ -99,6 +99,7 @@ impl Lifecycle for Lamp {
             forms: vec![form(2, "lit", true), form(1, "off", true), form(3, "powered base", false)],
             parameters: vec![],
             mature: None,
+            stocked: 0,
         }
     }
 

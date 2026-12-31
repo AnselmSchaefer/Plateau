@@ -172,6 +172,13 @@ pub struct Project {
     // One entry per completed step. Only a placement has a component ID.
     // Removal leaves its receipt intact so a retry cannot recreate it.
     completed: Vec<Option<u32>>,
+    /// The work done by hand already on the step whose turn it is (ticks; `Action::Use`).
+    #[serde(default, skip_serializing_if = "none_done")]
+    laboured: u32,
+}
+
+fn none_done(v: &u32) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -236,6 +243,10 @@ impl Project {
         let held = self.reserved();
         self.plan.timber >= spent.timber + held.timber + extra.timber
             && self.plan.stone >= spent.stone + held.stone + extra.stone
+    }
+
+    pub fn laboured(&self) -> u32 {
+        self.laboured
     }
 
     pub fn completed(&self) -> usize {
@@ -357,7 +368,12 @@ pub enum Change {
         index: usize,
         component: Option<u32>,
         found: bool,
+        /// The work that had been done on it by hand.
+        #[serde(default, skip_serializing_if = "none_done")]
+        laboured: u32,
     },
+    /// Work done by hand on the step whose turn it is, which is not done yet.
+    Labour { id: u32, index: usize, ticks: u32 },
     Revise { from: Arc<Plan>, to: Arc<Plan> },
     Cancel(Arc<Project>),
     /// Steps of it taken down: it as it was, and as it is, if it goes on.
@@ -759,7 +775,7 @@ impl World {
                     return Err(deny("too much is being built already: finish something, or give it up"));
                 }
                 wrong_size(plan)?;
-                let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![] };
+                let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![], laboured: 0 };
                 p.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Start(Arc::new(p))))
             }
@@ -802,7 +818,7 @@ impl World {
                 let left = done.len() - many;
                 let to = match then {
                     Then::Again if here[..left].contains(&true) => return Err(deny("what was done after a step goes with it")),
-                    Then::Again => Some(Project { completed: p.completed[..left].to_vec(), ..(*p).clone() }),
+                    Then::Again => Some(Project { completed: p.completed[..left].to_vec(), laboured: 0, ..(*p).clone() }),
                     Then::Over => None,
                     Then::Into(plan) => {
                         let stays: Vec<usize> = (0..done.len()).filter(|&i| !here[i]).collect();
@@ -812,7 +828,7 @@ impl World {
                             return Err(deny("what is left of it comes first in what it is made into, as it was done"));
                         }
                         wrong_size(plan)?;
-                        let to = Project { plan: plan.clone(), completed: stays.iter().map(|&i| p.completed[i]).collect(), ..(*p).clone() };
+                        let to = Project { plan: plan.clone(), completed: stays.iter().map(|&i| p.completed[i]).collect(), laboured: 0, ..(*p).clone() };
                         to.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                         Some(to)
                     }
@@ -861,7 +877,7 @@ impl World {
                 }
                 self.check_surveys(*project, index).map_err(Refused::Denied)?;
                 let component = if *found { self.found_step(&p, index).map_err(Refused::Denied)? } else { None };
-                Ok(Some(Change::Step { id: *project, index, component, found: *found }))
+                Ok(Some(Change::Step { id: *project, index, component, found: *found, laboured: p.laboured }))
             }
             _ => Ok(None),
         }
@@ -884,9 +900,14 @@ impl World {
         Ok(component)
     }
 
-    /// What is asked of the world for the step `step` of the project `id`, if it is to be done now.
-    pub(crate) fn planned(&self, id: u32, step: &str) -> Option<Action> {
-        self.project(id)?.plan.steps.iter().find(|s| s.name == step)?.work.action().cloned()
+    /// The place of the step `step` in the project `id`.
+    pub(crate) fn step_named(&self, id: u32, step: &str) -> Option<usize> {
+        self.project(id)?.plan.steps.iter().position(|s| s.name == step)
+    }
+
+    /// What is asked of the world for the step at `step` of the project `id`.
+    pub(crate) fn planned(&self, id: u32, step: usize) -> Option<Action> {
+        self.project(id)?.plan.steps.get(step)?.work.action().cloned()
     }
 
     /// The project and its recorded operations belong to the same builder
@@ -898,13 +919,13 @@ impl World {
         let plan = match change {
             Change::Start(p) | Change::Cancel(p) => &p.plan,
             Change::Revise { to, .. } => to,
-            Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
+            Change::Step { id, .. } | Change::Labour { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
             Change::TakeDown { from, .. } => &from.plan,
         };
         if let Some(why) = wrong_size(plan, size).filter(|_| !matches!(change, Change::Cancel(_) | Change::TakeDown { .. })) {
             return Err(why);
         }
-        if let Change::Step { id, index, component, found } = change {
+        if let Change::Step { id, index, component, found, .. } = change {
             self.check_surveys(*id, *index)?;
             // What was made by hand is looked at again: undone by itself, it may be gone.
             if *found {
@@ -930,6 +951,7 @@ impl World {
             Change::TakeDown { to: Some(to), .. } => self.project(to.plan.id) == Some(to),
             Change::TakeDown { from, to: None } => self.project(from.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Cancel(p) => self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
+            Change::Labour { id, index, ticks } => self.project(*id).is_some_and(|p| p.completed() == *index && (forward || p.laboured >= *ticks)),
             Change::Step { id, index, .. } => self.project(*id).is_some_and(|p| {
                 (!forward || self.mode == p.mode) && p.completed() == index + usize::from(!forward)
             }),
@@ -953,12 +975,18 @@ impl World {
                 let plan = if forward { to } else { from };
                 Arc::make_mut(self.projects.0.get_mut(&plan.id).expect("checked project")).plan = plan.clone();
             }
-            Change::Step { id, component, .. } => {
+            Change::Labour { id, ticks, .. } => {
+                let p = Arc::make_mut(self.projects.0.get_mut(id).expect("checked project"));
+                p.laboured = if forward { p.laboured + ticks } else { p.laboured - ticks };
+            }
+            Change::Step { id, component, laboured, .. } => {
                 let p = Arc::make_mut(self.projects.0.get_mut(id).expect("checked project"));
                 if forward {
                     p.completed.push(*component);
+                    p.laboured = 0;
                 } else {
                     p.completed.pop();
+                    p.laboured = *laboured;
                 }
             }
         }

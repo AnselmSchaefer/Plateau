@@ -1,15 +1,15 @@
-plateau-world 16
+plateau-world 17
 area Oak by the sea
 seed 1
 clock 24 1
 mode world
 tile 21 10 areas/modules/ground.wasm seed 1
 landscape landscapes/island-seed-1-reach-32.landscape sha256 21a577462c0536eb64291c24d486b91e92c7261bbf9f41946f43693a15e0108c seed 1 reach 32 shape island wild areas/modules/ground.wasm
-module areas/modules/ground.wasm sha256 7248767122a59c393c6257cacd2f98120b2aa518157733ae1cf783cf9bd0fa9f
-module characters/modules/nimble-tiny.wasm sha256 50848485d08dabe4741012a9dc4af4faa5684e38f41ca61488d5e26520b181c8
-module characters/modules/strong-person.wasm sha256 669edf11d2d97ddd5856551ccad9dfd31bd826c06cb4f4120c21de7a52848d38
-module elements/modules/bench.wasm sha256 c38b64e454ff9f80ccae402389e3c745133411a0abf19264fd74df298f3088c1
-module elements/modules/tree.wasm sha256 0d488904a00a73263f241db9f4313224131bc0be713e8e008fb73d738d457f5c
+module areas/modules/ground.wasm sha256 5539c85a3307b0cec575a1843659dbc8ac68c8af2f0a549056f46fa314c3dce4
+module characters/modules/nimble-tiny.wasm sha256 c6e095fc6794b221d9eb6539b125df382efe1a32f64a14a554a0dfdf442cfdf6
+module characters/modules/strong-person.wasm sha256 8406f6be09d50d0f7e591392c076da886f5eb4f0522fd44080c7f5927402b0d2
+module elements/modules/bench.wasm sha256 42817734e6ac49c17407c28ad9c59ec051adeed127e0a59002aceb93bdd59e5a
+module elements/modules/tree.wasm sha256 a1fa9935b82e4bae3d4c2ca42b3c67720ab188b4c8fc082c0ed364df1d85a7e6
 policy 21 10 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea
 element 2 elements/modules/tree.wasm seed 5 pos 1352 -22.874153 656 yaw 0 scale 1 size 1.85 after 0 promoted 0 clip -0 -1 -0 -0.8500004 author ann
 el-sdf 2 carve sphere 0 0.8450012 0 0.01 blend 0 mat none size 0.017 tool saw mode world
@@ -36,5 +36,5 @@ rel owned_by 7 @ann
 rel owned_by 8 @ann
 rel plays_as @ann char:characters/modules/strong-person.wasm
 rel plays_as @bea char:characters/modules/nimble-tiny.wasm
-character @ann characters/modules/strong-person.wasm sha256 669edf11d2d97ddd5856551ccad9dfd31bd826c06cb4f4120c21de7a52848d38 seed 1 own 1.7
-character @bea characters/modules/nimble-tiny.wasm sha256 50848485d08dabe4741012a9dc4af4faa5684e38f41ca61488d5e26520b181c8 seed 1 own 1.7
+character @ann characters/modules/strong-person.wasm sha256 8406f6be09d50d0f7e591392c076da886f5eb4f0522fd44080c7f5927402b0d2 seed 1 own 1.7
+character @bea characters/modules/nimble-tiny.wasm sha256 c6e095fc6794b221d9eb6539b125df382efe1a32f64a14a554a0dfdf442cfdf6 seed 1 own 1.7

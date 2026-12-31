@@ -21,7 +21,7 @@
       "id": "hill-stairs",
       "work": {
         "build": {
-          "blueprint": "67c4e26cf679e3f4263de57dbc2b48110ca387be1b926ee6caf814ab8664e710",
+          "blueprint": "570487a7126035654016c4efa44fbcb1d0af03d7907ddad40374f5eb2747c5e2",
           "at": [
             0,
             0,
@@ -735,7 +735,7 @@
       "work": {
         "place": {
           "module": "elements/modules/bench.wasm",
-          "sha256": "c38b64e454ff9f80ccae402389e3c745133411a0abf19264fd74df298f3088c1",
+          "sha256": "42817734e6ac49c17407c28ad9c59ec051adeed127e0a59002aceb93bdd59e5a",
           "at": [
             -1000,
             0,
@@ -750,7 +750,7 @@
       "work": {
         "place": {
           "module": "elements/modules/lantern.wasm",
-          "sha256": "46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2",
+          "sha256": "64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd",
           "at": [
             -850,
             900,
@@ -766,7 +766,7 @@
       "work": {
         "place": {
           "module": "elements/modules/lantern.wasm",
-          "sha256": "46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2",
+          "sha256": "64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd",
           "at": [
             -1800,
             1460,
@@ -782,7 +782,7 @@
       "work": {
         "place": {
           "module": "elements/modules/lantern.wasm",
-          "sha256": "46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2",
+          "sha256": "64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd",
           "at": [
             1100,
             1460,
@@ -797,7 +797,7 @@
       "work": {
         "place": {
           "module": "elements/modules/lantern.wasm",
-          "sha256": "46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2",
+          "sha256": "64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd",
           "at": [
             1600,
             0,
@@ -813,7 +813,7 @@
       "work": {
         "fit": {
           "module": "elements/modules/hobbit-door.wasm",
-          "sha256": "bf00d9d346ac9ce4f9f3a8625ad3511759a6c3f4dd735fb70997e27a60c04c09",
+          "sha256": "b53cced1c76a6bd42683ce9dd553469c262460a5cce7ca56b64ed701125811f5",
           "from": [
             0,
             1600,

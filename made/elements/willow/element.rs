@@ -409,6 +409,7 @@ impl Lifecycle for Willow {
             // Every seed's limbs reach at most 1.45 m out; strands drift 0.18 m beyond, puffs
             // 0.35 m. The crown's top puff reaches 3.32 m; the root goes down to 0.2 m.
             mature: Some(MatureSize { lo: point(-1.95, -0.22, -1.95), hi: point(1.95, 3.85, 1.95) }),
+            stocked: 0,
         }
     }
 

@@ -57,6 +57,7 @@ impl Lifecycle for Block {
                 vec![Parameter { id: 1, name: "body revision".into(), low: 0.0, high: 1.0, initial: 0.0 }]
             },
             mature: (!LIGHT).then_some(MatureSize { lo: point(-0.2, 0.0, -0.2), hi: point(0.2, 0.8, 0.2) }),
+            stocked: 0,
         }
     }
     fn initial(&self, _: DefinitionInput, form: u16, now: Context) -> Result<Start, Failure> {

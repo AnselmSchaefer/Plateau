@@ -55,9 +55,9 @@ impl World {
         let params = el.definition.parameters(&[]).ok()?;
         let form = el.definition.forms.first()?;
         let form = if el.definition.staged { el.definition.forms.get(*params.first()? as usize)? } else { form };
-        let stock = el.definition.switch.map_or(0, |_| crate::wasm::life::SwitchedLight::CAPACITY);
+        let stock = el.definition.switch.map_or(el.definition.stocked, |_| crate::wasm::life::SwitchedLight::CAPACITY);
         // As in the open: dry, and nothing in its way.
-        let value = el.initial(self.next_seed(), &params, form.id, self.clock, stock, &vec![Some(false); form.probes.len()]).ok()?;
+        let value = el.initial(self.next_seed(), &params, form.id, self.clock, stock, &form.probes.iter().map(|p| (!p.need.measured()).then_some(crate::wasm::life::Sample::Is(false))).collect::<Vec<_>>()).ok()?;
         let body = el.proposed_body(self.next_seed(), &params, &value).ok()?;
         super::room::most_scale(&body.scene, yaw, mature, self.rules.growth_room)
     }

@@ -23,7 +23,7 @@ use crate::math::Exact;
 
 use crate::Region;
 use crate::body::Body;
-use crate::character::{BodySpec, Joint};
+use crate::character::{BodySpec, Joint, RigJoint};
 use crate::gait::{self, Leg, MOST_LEGS};
 use crate::math;
 
@@ -560,6 +560,50 @@ fn about(axis: [f32; 3], a: f32) -> [f32; 4] {
 /// `a` then `b` applied after it in `a`'s frame (`a * b`).
 pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     crate::compose::quat_mul(a, b)
+}
+
+/// The joints the built-in person's hands hang from, in metres of a body 1.7 m tall.
+pub fn person_rig() -> Vec<RigJoint> {
+    let mut rig = vec![RigJoint { joint: Joint::Chest, parent: None, pivot: [0.0, 0.98, 0.0] }];
+    for (i, side) in [(0, -1.0f32), (1, 1.0)] {
+        rig.push(RigJoint { joint: Joint::Shoulder(i), parent: Some(Joint::Chest), pivot: [0.178 * side, 1.299, 0.0] });
+        rig.push(RigJoint { joint: Joint::Elbow(i), parent: Some(Joint::Shoulder(i)), pivot: [0.212 * side, 1.047, 0.006] });
+    }
+    rig
+}
+
+/// `pose` with something to work with in the hand of arm `limb`, held a little before the body; `through`
+/// a stroke of it, from 0 to 1.
+pub fn holding(pose: &mut Pose, limb: usize, through: Option<f32>) {
+    let (Some(shoulder), Some(elbow)) = (pose.shoulder.get_mut(limb), pose.elbow.get_mut(limb)) else { return };
+    // Drawn back a little, then down, then up again.
+    let t = through.unwrap_or(1.0).clamp(0.0, 1.0);
+    let at = |knots: [f32; 4]| {
+        let (k, part) = if t < 0.25 { (0, t / 0.25) } else if t < 0.45 { (1, (t - 0.25) / 0.2) } else { (2, (t - 0.45) / 0.55) };
+        knots[k] + (knots[k + 1] - knots[k]) * part * part * (3.0 - 2.0 * part)
+    };
+    *shoulder = [0.35 * shoulder[0] + at([0.12, 0.45, 0.20, 0.12]), 0.5 * shoulder[1]];
+    *elbow = at([0.42, 0.95, -0.30, 0.42]);
+    pose.inward[limb] = 0.0;
+    pose.wrist[limb] = 0.0;
+    pose.roll[limb] = 0.0;
+    pose.chest[0] -= at([0.0, 0.0, 0.18, 0.0]);
+}
+
+/// Where `hand` is in `pose`, hung from `rig` (`BodySpec::rig`): its middle, the way out of its thumb side
+/// and the way its knuckles look, in the metres of the body the rig is of, its root not turned.
+pub fn hand(rig: &[RigJoint], pose: &Pose, hand: &crate::character::Hand) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let (mut at, mut along, mut front) = (hand.at, hand.along, hand.front);
+    let mut from = [Joint::Elbow(hand.limb), Joint::Shoulder(hand.limb)].iter().find_map(|j| rig.iter().find(|r| r.joint == *j));
+    while let Some(r) = from {
+        let q = turn(r.joint, pose);
+        let turned = |v: [f32; 3]| crate::compose::quat_rotate(q, v);
+        let out = turned([0, 1, 2].map(|a| at[a] - r.pivot[a]));
+        at = [0, 1, 2].map(|a| r.pivot[a] + out[a]);
+        (along, front) = (turned(along), turned(front));
+        from = r.parent.and_then(|p| rig.iter().find(|r| r.joint == p));
+    }
+    (at, along, front)
 }
 
 const X: [f32; 3] = [1.0, 0.0, 0.0];

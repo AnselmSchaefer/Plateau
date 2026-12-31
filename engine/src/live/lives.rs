@@ -11,7 +11,7 @@ use super::room::{OutOfRoom, Room};
 use crate::{Region, Result};
 use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
-use crate::wasm::life::{Event, Form, Life, MOST_STATE, PROBE_RADIUS, SwitchedLight};
+use crate::wasm::life::{Event, Fact, Form, Life, MOST_STATE, PROBE_RADIUS, Sample, SwitchedLight};
 
 /// A delayed wake keeps its original key, ahead of any newer work.
 pub const WAKES_PER_TICK: usize = 16;
@@ -483,8 +483,8 @@ impl World {
         let el = self.catalog.get(&pl.module)?;
         let form = el.definition.form(record.value.form).ok()?;
         let probes: Vec<(bool, Option<bool>)> = match self.observations(pl, form) {
-            Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.occupied, v)).collect(),
-            Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
+            Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.need == Fact::Occupied, v.and_then(Sample::is))).collect(),
+            Err(_) => form.probes.iter().map(|p| (p.need == Fact::Occupied, None)).collect(),
         };
         let next = match (record.refusal, record.value.wake_at) {
             _ if record.paused.is_some() => Next::Paused(record.paused.unwrap_or_default()),
@@ -511,7 +511,7 @@ impl World {
             Err(error) => Some(Err(match format!("{error:#}") {
                 // What a probe of its is in, by name.
                 why if why == crate::wasm::life::OCCUPIED => {
-                    let taken = form.probes.iter().zip(&probes).filter(|(p, (_, v))| p.occupied && *v == Some(true)).map(|(p, _)| pl.transform().local_to_world_point(p.at));
+                    let taken = form.probes.iter().zip(&probes).filter(|(p, (_, v))| p.need == Fact::Occupied && *v == Some(true)).map(|(p, _)| pl.transform().local_to_world_point(p.at));
                     taken.map(|p| self.in_way(id, &[], (p, p), None).unwrap_or_else(|| "the ground is where it will grow".into())).next().unwrap_or(why)
                 }
                 why => why,
@@ -524,13 +524,13 @@ impl World {
     /// The edited water field excludes the sensing element itself. An atlas
     /// with no wilderness normally extrapolates beyond its edge for rendering,
     /// but those points cannot supply an observation.
-    pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
+    pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<Sample>>> {
         if form.probes.is_empty() {
             return Ok(Vec::new());
         }
         // In the hands it is in no water and against nothing, whatever is where it was picked up.
         if self.is_held(pl.id) {
-            return Ok(vec![Some(false); form.probes.len()]);
+            return Ok(form.probes.iter().map(|p| (!p.need.measured()).then_some(Sample::Is(false))).collect());
         }
         let tf = pl.transform();
         let mut samples = vec![None; form.probes.len()];
@@ -548,6 +548,10 @@ impl World {
             if self.atlas.land().is_none() && self.region.region.tile_index_at(point[0].into(), point[2].into()).is_none() {
                 continue;
             }
+            if probe.need.measured() {
+                samples[i] = self.sense(pl, probe.need, point).map(Sample::Reads);
+                continue;
+            }
             points.push(point);
             slots.push(i);
         }
@@ -559,12 +563,12 @@ impl World {
             field.sample_marked(&points, pl.stamp_size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
             for (slot, a) in slots.into_iter().zip(answers) {
                 if a.distance.is_finite() && a.water.is_finite() {
-                    samples[slot] = Some(if form.probes[slot].occupied {
+                    samples[slot] = Some(Sample::Is(if form.probes[slot].need == Fact::Occupied {
                         let p = tf.local_to_world_point(form.probes[slot].at);
                         (a.material.is_solid() && a.distance <= 0.0) || self.occupied(pl.id, p, p)
                     } else {
                         a.material == crate::Material::Water && a.distance < 0.0
-                    });
+                    }));
                 }
             }
         }
@@ -573,7 +577,7 @@ impl World {
 
     /// A newly subscribed site starts at its actual level. Reuse the
     /// callback's sample when its new form watches the same point.
-    pub(super) fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<bool>], next: &Form) -> Result<Option<Immersion>> {
+    pub(super) fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<Sample>], next: &Form) -> Result<Option<Immersion>> {
         if !next.immersion {
             return Ok(None);
         }
@@ -582,7 +586,7 @@ impl World {
         } else {
             self.observations(pl, next)?[0]
         };
-        Ok(Some(Immersion { wet: wet.ok_or_else(|| format_err!("immersion probe unavailable"))?, check_at: None }))
+        Ok(Some(Immersion { wet: wet.and_then(Sample::is).ok_or_else(|| format_err!("immersion probe unavailable"))?, check_at: None }))
     }
 
     pub(super) fn start_life(&mut self, pl: &mut PlacedElement) -> Result<Option<Record>> {
@@ -617,7 +621,7 @@ impl World {
     /// A life for `pl` that begins now, in the form `form` of `el` its params are for.
     pub(super) fn new_life(&self, pl: &PlacedElement, el: &crate::compose::CompiledElement, form: u16) -> Result<Record> {
         let form = el.definition.form(form)?;
-        let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
+        let stock = el.definition.switch.map_or(el.definition.stocked, |_| SwitchedLight::CAPACITY);
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
@@ -781,7 +785,7 @@ impl World {
         let event = if let Some(anchor) = pressed {
             Event::Use(anchor)
         } else if let Some(site) = old.immersion {
-            let wet = samples[0].ok_or_else(|| format_err!("immersion probe unavailable"))?;
+            let wet = samples[0].and_then(Sample::is).ok_or_else(|| format_err!("immersion probe unavailable"))?;
             if wet != site.wet {
                 Event::Immersion(wet)
             } else if old.value.wake_at.is_some_and(|at| at <= tick) {
@@ -793,7 +797,7 @@ impl World {
             Event::Wake
         };
         let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-        let next = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
+        let (next, _births) = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
         let after = el.definition.form(next.form)?;
         let site = if pressed.is_some() && old.refusal.is_none() && form.immersion && after.immersion && form.probes[0].at == after.probes[0].at {
             // A press on a subscribed switch does not consume its pending edge.

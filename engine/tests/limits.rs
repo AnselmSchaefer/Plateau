@@ -74,6 +74,7 @@ impl Lifecycle for Stalk {
             }).collect(),
             parameters: vec![Parameter { id: 1, name: "body revision".into(), low: 0.0, high: (FORMS - 1) as f32, initial: 0.0 }],
             mature: Some(MatureSize { lo: point(-0.05, -0.25, -0.05), hi: point(0.05, TALL, 0.05) }),
+            stocked: 0,
         }
     }
     fn initial(&self, _: DefinitionInput, _: u16, now: Context) -> Result<Start, Failure> { stage(now.revision, now.tick) }

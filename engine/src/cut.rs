@@ -873,6 +873,20 @@ pub(crate) fn sample_surviving_solid(
     Some(edits.iter().fold(base, |a, e| e.apply(p, a)))
 }
 
+/// What of `raw` is left to an element cut by `clips` (within `limits`) and carved by `edits`: all of
+/// it if it is whole (ISLAND_PLAN.md, I5; `Gear::left`).
+pub fn revalidate_gear(raw: &crate::Gear, clips: &[ClipPlane], limits: &[u32], sdf: Option<&crate::mesh_sdf::MeshSdf>, edits: &[Edit]) -> crate::Gear {
+    if clips.is_empty() && edits.is_empty() || raw.is_empty() {
+        return raw.clone();
+    }
+    raw.left(!clips.is_empty(), |p| {
+        if !kept_by_clips(p, clips, limits, 0.002) {
+            return None;
+        }
+        sample_surviving_solid(p, sdf?, edits).filter(|a| a.material.is_solid()).map(|a| a.distance)
+    })
+}
+
 /// Revalidates an element's declared affordances (seats, controls, climbs) against the material
 /// that actually survived all `clips`, `limits` and `edits` (I3). An uncut, unedited element keeps
 /// its declared affordances verbatim; a cut or edited piece keeps only affordances whose supporting

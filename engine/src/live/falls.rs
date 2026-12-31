@@ -568,7 +568,7 @@ impl World {
     /// Notes what is carried and was picked up from within the box `lo..hi`, where something changed: put
     /// back there (`Action::Return`), it is asked how it stands, as it would have been standing there.
     fn shaken_where_held(&mut self, lo: [f32; 3], hi: [f32; 3], but: Option<u32>) {
-        let held: Vec<(String, u32)> = self.held.iter().filter(|(_, h)| !h.shaken && Some(h.id) != but).map(|(p, h)| (p.clone(), h.id)).collect();
+        let held: Vec<(String, u32)> = self.held.iter().filter(|(_, h)| !h.shaken && !but.is_some_and(|b| h.has(b))).map(|(p, h)| (p.clone(), h.id)).collect();
         for (player, id) in held {
             let Some((hlo, hhi)) = self.world_box(id) else { continue };
             let margin = self.physics_of(id).map_or(0.0, |p| 0.05 * p.world_span);
@@ -1298,7 +1298,7 @@ impl World {
     fn split(&mut self, id: u32, parting: Parting, settled: &mut Settled) -> Option<(u32, u32)> {
         let _span = tracing::info_span!("split").entered();
         let cut = match parting {
-            Parting::Plane(plane) => PartitionCut::Plane { plane, nudge: None },
+            Parting::Plane(plane) => PartitionCut::Plane { plane, nudge: None, kerf: 0.0 },
             Parting::Mask { for_rest, for_part, grid, labels, part } => PartitionCut::Mask { for_rest, for_part, grid, labels, part },
         };
         let res = self.partition_element(id, cut, true, None).ok()?;
@@ -2282,6 +2282,10 @@ impl World {
                     self.settle_relations(id);
                     changed = true;
                 }
+            }
+            // Its socket carved away, what was fitted in it is loose.
+            for &id in &pending.reshaped {
+                self.loosen_broken(id);
             }
             // What was carved rests on what it now touches too, not only what rests on it.
             // Held between steep faces, it lies on none: while it still touches those that held it, it is

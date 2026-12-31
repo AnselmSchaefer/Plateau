@@ -89,6 +89,7 @@ impl Lifecycle for Gauge {
             forms: vec![form(DRY_FORM, "dry"), form(WET_FORM, "wet"), form(UNKNOWN, "incomplete")],
             parameters: vec![],
             mature: None,
+            stocked: 0,
         }
     }
     fn initial(&self, _: DefinitionInput, _: u16, now: Context) -> Result<Start, Failure> {

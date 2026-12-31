@@ -1,6 +1,6 @@
-plateau-world 16
+plateau-world 17
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
+module areas/modules/garden.wasm sha256 89e077a796dd0fc93f9cbf94e79075e486e63ee192128733d7ba7eb57d314e19
 policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal

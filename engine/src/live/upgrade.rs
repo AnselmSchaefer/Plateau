@@ -13,6 +13,10 @@
 //! room never more than they were. A thing without a life that is given one begins it now, in the
 //! first form that has its solids: nothing sprouts by being upgraded, it grows from then on.
 //!
+//! **What is in its owner's hand is upgraded there** (I5): the same hand keeps the same grip, or it
+//! is refused. A part is as worn as it was, by its id: on the new version, or on the piece it comes
+//! with that has that part now.
+//!
 //! Undo puts the earlier version back where the thing is by then, not as it was: the clock may have
 //! moved it or grown it since. Redo works the upgrade out again.
 use std::sync::Arc;
@@ -56,6 +60,8 @@ struct Planned {
     before: PlacedElement,
     after: PlacedElement,
     life: Option<Record>,
+    /// How worn each part is that was: which, and what share of what it lasts.
+    worn: Vec<(u16, u32, u32)>,
     says: Upgrade,
 }
 
@@ -90,9 +96,13 @@ impl World {
                     Err(why) => return Outcome::Denied(why),
                 };
                 let was = self.life(id).cloned();
+                if let Some((has, _)) = self.fuel(id) {
+                    self.conditions.change(id, |c| c.fuel = Some(has));
+                }
                 if let Err(why) = self.change_version(plan.after.clone(), plan.life, plan.says.same_shape) {
                     return Outcome::Denied(why);
                 }
+                let held = self.held_by(actor.id).filter(|h| h.has(id));
                 self.history.push(WorldAction::Upgrade {
                     before: Box::new(plan.before),
                     after: Box::new(plan.after),
@@ -100,7 +110,22 @@ impl World {
                     to: plan.says.to.clone(),
                     life: was.map(Box::new),
                 });
-                Outcome::Done(self.summary(said(&plan.says)))
+                let made = match self.fill(id) {
+                    Ok(made) => made,
+                    Err(why) => return Outcome::Denied(why),
+                };
+                self.carry_wear(id, &made, &plan.worn);
+                if let Some(held) = held {
+                    self.hold_along(actor.id, &made);
+                    if let Err(why) = self.still_held(actor, &held) {
+                        return Outcome::Denied(why);
+                    }
+                    // Only carried until now, it is taken by the grip it has now.
+                    self.hold_anew(actor.id, actor.body.size);
+                }
+                let mut summary = self.summary(said(&plan.says));
+                summary.added = made;
+                Outcome::Done(summary)
             }
             None => match self.plan_character(actor, module, params).and_then(|(c, way, says)| checked(&says).map(|()| (c, way, says))) {
                 Ok((character, way, says)) => {
@@ -119,7 +144,8 @@ impl World {
         if self.owner_of(id) != Some(who) {
             return Err(format!("only its owner can upgrade {name}"));
         }
-        if let Some(why) = self.in_use(id, who).or_else(|| self.seat_in_use(id)) {
+        let held = self.held_by(who).filter(|h| h.has(id));
+        if let Some(why) = self.in_use(id, who).filter(|_| held.is_none()).or_else(|| self.seat_in_use(id)) {
             return Err(why);
         }
         if self.piloting.values().any(|&b| b == id) {
@@ -153,7 +179,8 @@ impl World {
             }
             (Some(r), false) => {
                 if r.value.stock > 0 {
-                    return Err(format!("{name} still holds {} mJ, which the new version has no place for", r.value.stock));
+                    let unit = if old.definition.switch.is_some() { " mJ" } else { "" };
+                    return Err(format!("{name} still holds {}{unit}, which the new version has no place for", r.value.stock));
                 }
                 notes.push("it lives no longer: it stays as it is".into());
                 None
@@ -181,10 +208,11 @@ impl World {
                 notes.push("what was carved and cut of it stays".into());
             }
         } else {
-            self.may_reshape(who, &name, &before, &after)?;
-            notes.push("it is another shape, set where it stood".into());
+            self.may_reshape(who, &name, &before, &after, held.is_some())?;
+            notes.push(if held.is_some() { "it is another shape" } else { "it is another shape, set where it stood" }.into());
         }
         self.ties_kept(id, &name, &old, &new, &after, life.as_ref())?;
+        let worn = self.gear_kept(who, &name, &before, &after, &new, &mut notes)?;
         if let Some(life) = &life {
             let form = new.definition.form(life.value.form).map_err(|e| format!("{e:#}"))?;
             if let Some(switch) = new.definition.switch
@@ -221,7 +249,108 @@ impl World {
             same_shape,
             notes,
         };
-        Ok(Planned { before, after, life, says })
+        Ok(Planned { before, after, life, worn, says })
+    }
+
+    /// Whether what `before` is worked with stays so as `after`: its pieces in their sockets, itself
+    /// in its host's, the grip it is held by, what it has to burn, and the parts that are worn. How
+    /// worn each is.
+    fn gear_kept(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement, new: &CompiledElement, notes: &mut Vec<String>) -> Result<Vec<(u16, u32, u32)>, String> {
+        let id = before.id;
+        let words = |e: wasmtime::Error| format!("{e:#}");
+        let gear = new.gear(after.seed, &after.params).map_err(words)?;
+        for (socket, piece) in self.pieces_of(id) {
+            let had = self.runtime.gear_of(id).and_then(|g| g.socket(socket)).cloned();
+            let what = self.element_name(piece);
+            let same = had.zip(gear.socket(socket)).is_some_and(|(a, b)| (a.at, a.along, a.front) == (b.at, b.along, b.front));
+            let fits = same && self.find(piece).is_some_and(|pl| {
+                self.runtime.gear_of(piece).is_some_and(|g| g.plugs.iter().any(|p| gear.socket(socket).is_some_and(|s| super::fitted::suits(s, after.scale, p, pl.scale).is_ok())))
+            });
+            if !fits {
+                return Err(format!("{what} is fitted to {name}, and the new version has no such place for it: take it off first"));
+            }
+        }
+        if let Some((host, socket)) = self.fitted_in(id) {
+            let scale = self.find(host).map_or(1.0, |pl| pl.scale);
+            let was: Vec<_> = self.runtime.gear_of(id).map(|g| g.plugs.clone()).unwrap_or_default();
+            let fits = self.runtime.gear_of(host).and_then(|g| g.socket(socket)).is_some_and(|s| {
+                gear.plugs.iter().any(|p| super::fitted::suits(s, scale, p, after.scale).is_ok() && was.iter().any(|w| (w.at, w.along, w.front) == (p.at, p.along, p.front)))
+            });
+            if !fits {
+                return Err(format!("{name} is fitted to {}, and the new version does not go there: take it off first", self.element_name(host)));
+            }
+        }
+        if let Some(held) = self.held_by(who).filter(|h| h.id == id)
+            && let Some(hold) = held.hold
+        {
+            let hand = self.hands_of(who, self.players.get(who).map_or(crate::math::PERSON_HEIGHT, |b| b.size)).into_iter().find(|h| h.id == hold.hand);
+            let had = self.runtime.gear_of(id).and_then(|g| g.grip(hold.grip)).map_or_else(String::new, |g| g.name.clone());
+            match gear.grip(hold.grip) {
+                None => return Err(format!("you hold {name} by its {had}, and the new version has no such grip: put it down first")),
+                Some(g) if hand.is_none_or(|h| g.thick * after.scale > h.opening) => return Err(format!("your hand would not close about the new version's {}: put it down first", g.name)),
+                Some(_) => notes.push("it stays in your hand".into()),
+            }
+        }
+        // What its engine still holds is neither lost nor made more.
+        let kept = self.fuel(id).map(|(has, _)| has);
+        if let Some(has) = kept.filter(|&has| has > gear.engine.map_or(0, |e| u64::from(e.holds) * 1000)) {
+            return Err(format!("{name} holds {:.1} MJ to burn, and the new version does not hold as much", has as f64 / 1e6));
+        }
+        // A worn part is worn still, on it or on the piece it comes with that has it now.
+        let mut has: Vec<u16> = gear.wears.iter().map(|w| w.id).collect();
+        for x in gear.sockets.iter().filter_map(|s| s.filled) {
+            let mut params = after.params.clone();
+            match params.first_mut() {
+                Some(first) => *first = x,
+                None => params.push(x),
+            }
+            has.extend(new.gear(after.seed, &params).map_err(words)?.wears.iter().map(|w| w.id));
+        }
+        let mut worn = Vec::new();
+        let used: Vec<u16> = self.condition(id).map(|c| c.worn.keys().copied().collect()).unwrap_or_default();
+        for w in used {
+            let Some((done, lasts)) = self.worn(id, w).filter(|(done, _)| *done > 0) else { continue };
+            if !has.contains(&w) {
+                let part = self.runtime.gear_of(id).and_then(|g| g.wear(w)).map_or_else(|| "part".into(), |w| w.name.clone());
+                return Err(format!("the {part} of {name} is worn, and the new version has no such part: it would be as new"));
+            }
+            worn.push((w, done, lasts));
+        }
+        if !worn.is_empty() {
+            notes.push("it is as worn as it was".into());
+        }
+        Ok(worn)
+    }
+
+    /// What was worn of the element `id`, on it or on the one of its new pieces `made` that has that
+    /// part now: of what it lasts now, the share that was gone is gone, and no less.
+    fn carry_wear(&mut self, id: u32, made: &[u32], worn: &[(u16, u32, u32)]) {
+        for &(w, done, lasts) in worn {
+            let now = i64::from(self.conditions.get(id).and_then(|c| c.worn.get(&w)).copied().unwrap_or(0));
+            let Some((to, of)) = std::iter::once(&id).chain(made).find_map(|&e| self.worn(e, w).map(|(_, of)| (e, of))) else { continue };
+            let gone = (u64::from(done) * u64::from(of)).div_ceil(u64::from(lasts.max(1))) as i64;
+            if to == id {
+                self.wear(id, w, gone - now);
+            } else {
+                self.wear(id, w, -now);
+                self.wear(to, w, gone);
+            }
+        }
+    }
+
+    /// Whether `actor` still holds what they held (`was`), as heavy as it is now, and as they did.
+    fn still_held(&mut self, actor: &Actor<'_>, was: &super::Held) -> Result<(), String> {
+        let name = self.element_name(was.id);
+        let phys = self.carry_physics(was.id).ok_or_else(|| format!("{name} has no weight to carry"))?;
+        let strength = self.characters.get(actor.id).map_or_else(|| crate::cut::max_carry_mass_kg(actor.body.size), |c| c.spec.capabilities.strength);
+        if !check_carry_with_strength(&phys, false, actor.body.size, strength, self.carried_pack_kg(actor.id)).is_allowed() {
+            return Err(format!("the new version is too heavy for you: put {name} down first"));
+        }
+        let hands = self.hands_of(actor.id, actor.body.size);
+        if was.hold.is_some_and(|h| !self.keeps_hold(h, &hands, was.id)) {
+            return Err(format!("the new version is too heavy for that hand: put {name} down first"));
+        }
+        Ok(())
     }
 
     /// Refuses a thing moving, or with a solid out of its place (a door standing open): made again,
@@ -264,8 +393,8 @@ impl World {
         let form = el.definition.form(r.value.form).map_err(words)?;
         let mut value = r.value.clone();
         el.validate_life(pl.seed, &pl.params, &value).map_err(|e| format!("the other version cannot read its state: {e:#}"))?;
-        if el.definition.switch.is_none() && value.stock > 0 {
-            return Err(format!("it still holds {} mJ, which the other version has no place for", value.stock));
+        if el.definition.switch.is_none() && value.stock > u64::from(el.definition.stocked) {
+            return Err(format!("it still holds {}, and the other version has room for {}", value.stock, el.definition.stocked));
         }
         let room = match el.definition.mature {
             None => None,
@@ -337,12 +466,16 @@ impl World {
 
     /// Why `before` may not become the other shape `after`, if it may not: something was made of
     /// what it is now, or the new shape may not stand there.
-    fn may_reshape(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement) -> Result<(), String> {
+    fn may_reshape(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement, held: bool) -> Result<(), String> {
         let id = before.id;
         if before.is_promoted() || !before.clips.is_empty() || !before.local_edits.is_empty() || !before.part_edits.is_empty() || self.graph.parent_of(id).is_some() {
             return Err(format!("{name} has been carved or cut, and the new version is another shape: what was made of it would be lost"));
         }
         self.nothing_joined(id, name)?;
+        // In the hand it stands in no one's way: it is asked where it is set down.
+        if held {
+            return Ok(());
+        }
         if let Some(why) = self.drop_refused(who, after, after.pos).or_else(|| self.staked_off_at(who, after)) {
             return Err(why);
         }
@@ -386,6 +519,8 @@ impl World {
         let Some(r) = self.graph.touching(&me).into_iter().find(|r| match r.kind {
             Kind::OwnedBy | Kind::DerivedFrom | Kind::Uprooted | Kind::CarvedInto => false,
             Kind::RestsOn => r.to == me,
+            // A piece stays in its socket, or the upgrade is refused (`gear_kept`).
+            kind if kind == super::fitted::fitted() => false,
             _ => true,
         }) else {
             return Ok(());
@@ -408,7 +543,7 @@ impl World {
         let me = Node::Element(id);
         let mut anchors = None;
         for tie in self.graph.declared_of(&me) {
-            let Some(d) = self.graph.declaration(tie.kind) else { continue };
+            let Some(d) = self.graph.declaration(tie.kind).filter(|_| tie.kind != super::fitted::fitted()) else { continue };
             if tie.from == me && old.kinds.contains(d) && !new.kinds.contains(d) {
                 return Err(format!("the new version knows no `{}`: end that tie of {name} first", d.name));
             }
@@ -468,6 +603,10 @@ impl World {
         let new = self.sdf_bounds_of(&after).map(|b| (after.transform(), b));
         self.dirty = true;
         self.commit(Invalidation::Some { edits: Vec::new(), bounds: old.into_iter().chain(new).collect(), water: None });
+        if self.is_held(id) {
+            self.lift_out(id);
+            return Ok(());
+        }
         if !same_shape {
             let _ = self.settle_buoyancy_for(id, 0.0);
             self.settle_relations(id);
@@ -579,6 +718,9 @@ impl World {
         }
         let spec = next.spec.clone();
         if let Some(held) = self.held_by(actor.id) {
+            if held.hold.is_some_and(|h| !self.keeps_hold(h, &spec.hands, held.id)) {
+                return Err(format!("{} has no such hand to hold {} with: put it down first", spec.body.name, self.element_name(held.id)));
+            }
             let can = self.carry_physics(held.id).is_some_and(|phys| {
                 let landform = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
                 check_carry_with_strength(&phys, landform, spec.body.height, spec.capabilities.strength, self.carried_pack_kg(actor.id)).is_allowed()

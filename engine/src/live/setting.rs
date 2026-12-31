@@ -122,7 +122,18 @@ impl World {
         let (Some(phys), Some((local, radii))) = (self.physics_of(id), self.balls_of(id)) else { return Ok(tf) };
         let mut but = Except::one(id);
         but.elements.extend(gone);
-        let it = Solid { pts: local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii, span: phys.world_span.most(1e-4), seen: 0.0, but };
+        let mut pts: Vec<[f32; 3]> = local.iter().map(|&p| tf.local_to_world_point(p)).collect();
+        let mut radii = radii;
+        // What is fastened to it comes there with it.
+        if let Some(from) = self.find(id).map(|pl| pl.transform()) {
+            for e in self.goes_along(id) {
+                let (Some(at), Some((local, r))) = (self.find(e).map(|pl| super::hands::along(pl.transform(), from, tf)), self.balls_of(e)) else { continue };
+                pts.extend(local.iter().map(|&p| at.local_to_world_point(p)));
+                radii.extend(r);
+                but.elements.push(e);
+            }
+        }
+        let it = Solid { pts, radii, span: phys.world_span.most(1e-4), seen: 0.0, but };
         let stop = it.stop();
         let (depth, deepest) = self.depths_of(&it, [0.0; 3]);
         let Some(first) = deepest.filter(|d| d.into > stop) else { return Ok(tf) };

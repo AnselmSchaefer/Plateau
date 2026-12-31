@@ -1602,7 +1602,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
 /// construction project whole, and not its hash alone. It is the only one read: a save of another
 /// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 16;
+pub const SAVE_VERSION: u32 = 17;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1660,12 +1660,16 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 16`.
+/// Reads and writes `plateau-world 17`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
     pub lives: crate::live::lives::Lives,
     pub projects: crate::live::projects::Projects,
+    /// How worn things are, and what their engines hold (`condition` records, ISLAND_PLAN.md I5).
+    pub conditions: crate::live::condition::Conditions,
+    /// What each player holds by its grip (`hold` records): it stays in that hand.
+    pub held: Vec<(String, crate::live::Held)>,
     pub area: String,
     pub seed: u64,
     /// Play vs workshop mode (`mode world`; `Workshop` when omitted).
@@ -1735,6 +1739,8 @@ impl WorldSave {
             clock: 0,
             lives: Default::default(),
             projects: Default::default(),
+            conditions: Default::default(),
+            held: Vec::new(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1766,6 +1772,8 @@ impl WorldSave {
             clock: 0,
             lives: Default::default(),
             projects: Default::default(),
+            conditions: Default::default(),
+            held: Vec::new(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1804,6 +1812,10 @@ impl WorldSave {
             for (id, record) in &self.lives.records {
                 s.push_str(&format!("life {id} {}\n", serde_json::to_string(record).expect("integer life record")));
             }
+        }
+        self.conditions.write(&mut s);
+        for held in &self.held {
+            s.push_str(&format!("hold {}\n", serde_json::to_string(held).expect("finite hold")));
         }
         if self.mode == WorldMode::World {
             s.push_str("mode world\n");
@@ -1900,6 +1912,8 @@ impl WorldSave {
         let mut clock = None;
         let mut lives = crate::live::lives::Lives::default();
         let mut projects = crate::live::projects::Projects::default();
+        let mut conditions = crate::live::condition::Conditions::default();
+        let mut held: Vec<(String, crate::live::Held)> = Vec::new();
         let mut area = String::new();
         let mut seed = None;
         let mut mode = WorldMode::Workshop;
@@ -1941,6 +1955,14 @@ impl WorldSave {
                 seed = Some(rest.trim().parse::<u64>().map_err(|e| wasmtime::format_err!("line {}: invalid seed: {e}", line_no + 1))?);
             } else if let Some(rest) = line.strip_prefix("project ") {
                 projects.read(rest)?;
+            } else if let Some(rest) = line.strip_prefix("condition ") {
+                conditions.read(rest)?;
+            } else if let Some(rest) = line.strip_prefix("hold ") {
+                let hold: (String, crate::live::Held) = serde_json::from_str(rest)?;
+                if !crate::session::valid_player_id(&hold.0) || held.iter().any(|(p, h)| *p == hold.0 || h.all().any(|id| hold.1.has(id))) {
+                    bail!("line {}: a hold that cannot be", line_no + 1);
+                }
+                held.push(hold);
             } else if let Some(rest) = line.strip_prefix("clock ") {
                 let Some((tick, sequence)) = rest.split_once(' ') else { bail!("invalid clock record") };
                 if clock.is_some() {
@@ -2190,7 +2212,8 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played, stakes, stood })
+        conditions.check(|id| elements.iter().any(|e| e.id == id))?;
+        Ok(WorldSave { clock, lives, projects, conditions, held, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played, stakes, stood })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

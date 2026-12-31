@@ -30,11 +30,14 @@ mod afloat;
 mod buried;
 pub mod characters;
 mod clearance;
+pub mod condition;
 pub mod clock;
 mod declared;
 mod falls;
+pub mod fitted;
 pub mod feet;
 mod growth;
+pub mod hands;
 pub mod features;
 pub mod history;
 mod land;
@@ -44,6 +47,7 @@ mod routes;
 pub mod log;
 pub mod moves;
 mod seats;
+mod senses;
 mod setting;
 mod near;
 mod oars;
@@ -60,7 +64,9 @@ pub mod stood;
 pub mod state;
 mod taken;
 pub mod upgrade;
+pub mod tools;
 pub mod vehicles;
+pub mod works;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -103,6 +109,7 @@ pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
 pub use upgrade::Upgrade;
+pub use hands::Hold;
 pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTLE_TICKS, Vehicle};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
@@ -239,7 +246,7 @@ impl FallingElement {
 }
 
 /// The element carried, and where it was picked up from.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Held {
     pub id: u32,
     pub from: PlacementTransform,
@@ -249,6 +256,25 @@ pub struct Held {
     /// Something has changed there since: put back, it is asked how it stands.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shaken: bool,
+    /// What is fastened to it, and so in the hands with it (`World::goes_along`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<u32>,
+    /// By which hand it is held, and by which of its grips: what it can be worked with (`tools`).
+    /// `None`: it is only carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<hands::Hold>,
+}
+
+impl Held {
+    /// Whether the element `id` is in the hands: this one, or fastened to it.
+    pub fn has(&self, id: u32) -> bool {
+        self.id == id || self.with.contains(&id)
+    }
+
+    /// Everything in the hands, the thing itself first.
+    pub fn all(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.id).chain(self.with.iter().copied())
+    }
 }
 
 /// A floating element's buoyancy, kept while nothing about it changes, so still boats ask nothing.
@@ -367,6 +393,10 @@ pub struct World {
     pub(crate) tick_open: bool,
     lives: lives::Lives,
     projects: projects::Projects,
+    /// How worn things are, and what their engines hold (ISLAND_PLAN.md, I5).
+    conditions: condition::Conditions,
+    /// What the action under way has worn, for its undo.
+    wear_journal: Vec<condition::Worn>,
     wakes: lives::WakeQueue,
     clock_owed: f32,
     /// Elements whose scripts did not run last tick, their owner's having spent what one player's
@@ -378,7 +408,7 @@ pub struct World {
     unsolid: moves::Unsolid,
     /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
     pub characters: BTreeMap<String, ActiveCharacter>,
-    /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
+    /// Compiled cache & hash checker for `plateau:character@0.3.0` `.wasm` modules.
     pub char_catalog: CharacterCatalog,
     /// Bodies made of parts the world steps (`vehicles`, phase N), by id: how each moves, what its
     /// parts were asked, whether it is awake. Not saved: a body saved is at rest.
@@ -553,6 +583,7 @@ impl World {
             log: None,
             journal: GraphDelta::default(),
             inv_journal: Vec::new(),
+            wear_journal: Vec::new(),
             unsettled: None,
             settle_spent: 0,
             fall_limit: FALL_LIMIT,
@@ -566,6 +597,7 @@ impl World {
             tick_open: false,
             lives,
             projects: save.projects.clone(),
+            conditions: save.conditions.clone(),
             wakes: lives::WakeQueue::default(),
             clock_owed: 0.0,
             scripts_waiting: Vec::new(),
@@ -610,6 +642,9 @@ impl World {
         if save.relations.is_empty() {
             world.derive_graph();
         }
+        for (player, held) in save.held {
+            world.take_up_saved(&player, held)?;
+        }
         world.rebuild_wakes();
         world.journal = GraphDelta::default();
         world.changes.said.clear();
@@ -629,6 +664,9 @@ impl World {
             }
         }
         save.projects = self.projects.clone();
+        save.conditions = self.conditions.clone();
+        // But what is held by its grip stays in that hand.
+        save.held = self.held.iter().filter(|(_, h)| h.hold.is_some()).map(|(p, h)| (p.clone(), h.clone())).collect();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
         save.landscape = self.landscape.clone();
@@ -700,6 +738,7 @@ impl World {
         self.wakes = lives::WakeQueue::default();
         self.lives = lives;
         self.projects = saved.projects.clone();
+        self.conditions = saved.conditions.clone();
         self.clock_owed = 0.0;
         self.float_time = 0.0;
         self.pending = falls::Pending::default();
@@ -762,6 +801,9 @@ impl World {
         self.restore_bodies(&saved.bodies);
         if saved.relations.is_empty() {
             self.derive_graph();
+        }
+        for (player, held) in saved.held {
+            self.take_up_saved(&player, held)?;
         }
         self.rebuild_wakes();
         self.journal = GraphDelta::default();
@@ -882,7 +924,7 @@ impl World {
     /// Movement speed multiplier in `[0.35..=1.0]` accounting for both any held object and carried
     /// bulk materials in `world` mode (`WORLD_PLAN.md`, phase H & L).
     pub fn carry_speed_factor(&self, player: &str, player_size: f32) -> f32 {
-        let obj_kg = self.held.get(player).and_then(|h| self.physics_of(h.id)).map_or(0.0, |p| p.world_mass_kg);
+        let obj_kg = self.held.get(player).and_then(|h| self.carry_physics(h.id)).map_or(0.0, |p| p.world_mass_kg);
         let total = obj_kg + self.carried_pack_kg(player);
         if total <= 0.0 {
             return 1.0;
@@ -899,21 +941,11 @@ impl World {
     /// Whether `player` at `player_size` can still hold whatever object they are currently carrying
     /// (counting their carried material pack in `world` mode and active character strength).
     pub fn can_still_hold(&self, player: &str, player_size: f32) -> bool {
-        let Some(held) = self.held.get(player).copied() else { return true };
+        let Some(held) = self.held.get(player) else { return true };
         let Some(phys) = self.carry_physics(held.id) else { return false };
         let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
         let max_m = self.player_strength_kg(player, player_size);
         check_carry_with_strength(&phys, is_sdf, player_size, max_m, self.carried_pack_kg(player)).is_allowed()
-    }
-
-    /// The physics `id` is carried by: its own, but not rooted if its roots were found to hold in
-    /// nothing (`uprooted`), as grabbing it judged.
-    pub(super) fn carry_physics(&self, id: u32) -> Option<ObjectPhysics> {
-        let mut phys = self.physics_of(id)?;
-        if self.graph.contains(&Relation::uprooted(id)) {
-            phys.rooted = false;
-        }
-        Some(phys)
     }
 
     /// Default tool for the world's current mode (`Hands` in `world`, `All` in `workshop`).
@@ -1357,6 +1389,9 @@ impl World {
             self.history.dormant.remove(&pl.id);
             self.commit_life(pl.id, record);
         }
+        if let Some(c) = self.history.gone_conditions.take(pl.id) {
+            self.conditions.set(pl.id, c);
+        }
         self.dirty = true;
         let sdf_bounds = compiled.sdf_bounds_for(&pl.params).or_else(|| if pl.is_promoted() { self.sdf_bounds_of(&pl) } else { None });
         let max_lift = if let Some(bounds) = sdf_bounds {
@@ -1380,6 +1415,7 @@ impl World {
         let _span = info_span!("remove_placed", id).entered();
         self.forget_motion(id);
         self.held.retain(|_, h| h.id != id);
+        self.held.values_mut().for_each(|h| h.with.retain(|e| *e != id));
         let idx = self.index_of(id)?;
         // Gone, no one sits in it or works it (phase M).
         self.unseat_from(id);
@@ -1387,6 +1423,9 @@ impl World {
         self.wakes.remove(id);
         if let Some(record) = self.lives.records.remove(&id) {
             self.history.dormant.insert(id, record);
+        }
+        if let Some(c) = self.conditions.take(id) {
+            self.history.gone_conditions.set(id, c);
         }
         let sdf_bounds = self.sdf_bounds_of(&removed);
         self.runtime.remove(id, &mut self.scene);
@@ -1542,29 +1581,54 @@ impl World {
 
     /// What `player` carries, if anything.
     pub fn held_by(&self, player: &str) -> Option<Held> {
-        self.held.get(player).copied()
+        self.held.get(player).cloned()
     }
 
     /// Whether anyone carries the element `id`.
     pub fn is_held(&self, id: u32) -> bool {
-        self.held.values().any(|h| h.id == id)
+        self.held.values().any(|h| h.has(id))
     }
 
     /// Every element carried, by anyone (in order of who carries it).
     pub fn held_ids(&self) -> Vec<u32> {
-        self.held.values().map(|h| h.id).collect()
+        self.held.values().flat_map(Held::all).collect()
     }
 
-    /// `player` picks the element `id` up: out of collisions, its layer away, out of the SDF.
+    /// `player` picks the element `id` up, with all that is fastened to it: out of collisions, its
+    /// layer away, out of the SDF.
     pub fn take_held(&mut self, player: &str, id: u32) {
+        let Some(from) = self.find(id).map(|pl| pl.transform()) else { return };
+        let with = self.goes_along(id);
+        let hands = self.hands_of(player, self.players.get(player).map_or(crate::math::PERSON_HEIGHT, |b| b.size));
+        let hold = self.hold_with(&hands, id);
+        let falling = self.unsettled.as_ref().is_some_and(|p| std::iter::once(&id).chain(&with).any(|e| p.unsteady.contains(e)));
+        self.lift_out(id);
+        self.held.insert(player.to_string(), Held { id, from, falling, shaken: false, with: Vec::new(), hold });
+        self.hold_along(player, &with);
+        // It feels at once that it was taken out of the water.
+        self.check_immersion(id);
+    }
+
+    /// The elements `ids` in `player`'s hands too, fastened to what they hold.
+    pub(super) fn hold_along(&mut self, player: &str, ids: &[u32]) {
+        for &id in ids {
+            self.lift_out(id);
+        }
+        if let Some(h) = self.held.get_mut(player) {
+            h.with.extend(ids);
+        }
+        for &id in ids {
+            self.check_immersion(id);
+        }
+    }
+
+    /// The element `id` out of the world as it is carried: no one sits in it or works it (phase M),
+    /// and it is no body the world steps.
+    fn lift_out(&mut self, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let sdf_bounds = self.sdf_bounds_of(&pl);
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
-        self.held.insert(player.to_string(), Held { id, from: pl.transform(), falling: self.unsettled.as_ref().is_some_and(|p| p.unsteady.contains(&id)), shaken: false });
-        // It feels at once that it was taken out of the water.
-        self.check_immersion(id);
-        // Carried, no one sits in it or works it (phase M), and it is no body the world steps.
         self.unseat_from(id);
         self.forget_vehicle(id);
         self.floating.remove(&id);
@@ -1575,12 +1639,11 @@ impl World {
         }
     }
 
-    /// Sets what `player` carries down at `tf`: back in collisions and the SDF, settled on water;
-    /// the move recorded for undo if `undoable`; `body`, if given, lifted out of it.
-    pub fn release_held(&mut self, player: &str, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
-        let Held { id, from, .. } = self.held.remove(player)?;
+    /// The element `id`, carried until now (`held` says so no more), in the world again at `tf`:
+    /// back in collisions and the SDF, settled on water.
+    pub(super) fn put_back_in(&mut self, id: u32, tf: PlacementTransform) {
+        let Some(from) = self.find(id).map(|pl| pl.transform()) else { return };
         let sdf_bounds = self.find(id).and_then(|pl| self.sdf_bounds_of(pl));
-        let scale = self.find(id).map_or(1.0, |pl| pl.scale);
         if let Some(pos) = self.index_of(id) {
             self.placed[pos].set_transform(tf);
             self.check_immersion(id);
@@ -1595,8 +1658,20 @@ impl World {
             self.commit(Invalidation::Some { edits: Vec::new(), bounds: vec![(from, bounds), (tf, bounds)], water: None });
         }
         self.dirty = true;
-        if undoable {
-            self.history.push(WorldAction::RelocateElement { id, before: from, after: tf, dropped: true });
+    }
+
+    /// Sets what `player` carries down at `tf`, and what is fastened to it as it was to that;
+    /// the move recorded for undo if `undoable`; `body`, if given, lifted out of it.
+    pub fn release_held(&mut self, player: &str, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
+        let Held { id, from, with, .. } = self.held.remove(player)?;
+        let scale = self.find(id).map_or(1.0, |pl| pl.scale);
+        for e in std::iter::once(id).chain(with) {
+            let Some(was) = self.find(e).map(|pl| pl.transform()) else { continue };
+            let to = if e == id { tf } else if from == tf { was } else { hands::along(was, from, tf) };
+            self.put_back_in(e, to);
+            if undoable {
+                self.history.push(WorldAction::RelocateElement { id: e, before: was, after: to, dropped: true });
+            }
         }
         if let Some(body) = body {
             let max_lift = (scale * 3.0) as f64 + body.size as f64;

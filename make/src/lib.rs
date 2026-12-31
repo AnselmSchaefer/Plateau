@@ -1389,7 +1389,7 @@ pub fn make_on(
     Ok(made)
 }
 
-/// Verifies a player-made character `.wasm` module (`plateau:character@0.2.0`): static sandbox
+/// Verifies a player-made character `.wasm` module (`plateau:character@0.3.0`): static sandbox
 /// check, body/capability/ability bounds, and `character_nans_unseen`.
 pub fn judge_character(module: &[u8]) -> Judged {
     let started = Instant::now();

@@ -525,7 +525,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, (place::place_ghost, refine::show).chain(), carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, (place::place_ghost, refine::show).chain(), figure::animate, carry::sync_visuals, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -810,7 +810,7 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(6.0), left: px(6.0), padding: UiRect::axes(px(6.0), px(4.0)), ..default() }, legible(), Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt; LMB works with a tool; Shift+G fits pieces together)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design, or ask for one in words (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 for good, again twice let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
@@ -934,11 +934,17 @@ impl EditCtx<'_> {
     fn take_up(&mut self, player: &Player, id: u32) {
         let world: &World = &self.world.0;
         let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) else { return };
-        let posed = world.runtime.drawn_scene_of(id).and_then(|sc| scene::Posed::new(sc, pl.transform().rot, &mut self.meshes));
+        let physics = world.carry_physics(id).map_or(phys.clone(), |whole| plateau_engine::cut::ObjectPhysics { world_mass_kg: whole.world_mass_kg, ..phys });
+        let posed = world.whole_scene(id).and_then(|sc| scene::Posed::new(&sc, pl.transform().rot, &mut self.meshes));
+        let held = world.held_by(&self.sculpt.player_id);
+        let hold = held.as_ref().and_then(|h| h.hold);
+        // Changed in the hand, it is held as it was.
+        let was = self.carry.held.as_ref();
+        let working = hold.is_some() && !world.edges_in_hand(&self.sculpt.player_id).is_empty() && was.is_none_or(|w| w.working || w.hold.is_none());
         self.carry.held = Some(CarriedItem {
             name: world.element_name(id),
             scale: pl.scale,
-            physics: phys,
+            physics,
             speed_factor: world.carry_speed_factor(&self.sculpt.player_id, player.body.size),
             yaw: player.body.yaw,
             pitch: 0.0,
@@ -947,6 +953,9 @@ impl EditCtx<'_> {
             there: Ok(Vec3::ZERO),
             asked: None,
             posed,
+            with: held.map_or_else(Vec::new, |h| h.with),
+            hold,
+            working,
         });
     }
 
@@ -1779,6 +1788,63 @@ fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     }
 }
 
+/// A stroke with what is in the hand at what is aimed at, `aim`: at once if the button was `pressed`
+/// now, and again as soon as the last is over while it is held.
+fn strike_input(ctx: &mut EditCtx<'_>, player: &mut Player, aim: Option<[f64; 3]>, pressed: bool) {
+    let me = ctx.sculpt.player_id.clone();
+    let edges = ctx.world.0.edges_in_hand(&me);
+    // The first that still cuts.
+    let Some(edge) = edges.iter().find(|e| e.worn < e.lasts).or(edges.first()) else { return };
+    if ctx.world.0.clock < edge.ready || (!pressed && !ctx.carry.striking) {
+        return;
+    }
+    let Some(at) = aim else {
+        if pressed {
+            player.say(format!("nothing to {} within reach", edge.does.verb()));
+        }
+        return;
+    };
+    let eye = player.body.eye();
+    let dir = [0, 1, 2].map(|a| (at[a] - eye[a]) as f32);
+    // Refused, it is not asked again and again.
+    ctx.carry.striking = ctx.apply(player, live::Action::Use { piece: edge.piece, edge: edge.id, dir }).is_done();
+}
+
+/// `Shift+G` with something in the hand: it is fitted to what is aimed at, or that to it; aimed at
+/// nothing it fits, the last piece fitted to it is taken off.
+fn fit_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    let me = ctx.sculpt.player_id.clone();
+    let Some(held) = ctx.world.0.held_by(&me) else { return };
+    let aimed = aimed_element(ctx, a, a.reach * 10.0).map(|(id, _)| id);
+    let mut why = None;
+    let mut fits = None;
+    if let Some(aimed) = aimed {
+        let whole = ctx.world.0.whole_of(aimed);
+        let world = &ctx.world.0;
+        let theirs = [aimed, whole].into_iter().chain(world.goes_along(whole));
+        let pairs = theirs.map(|host| (held.id, host)).chain(held.all().flat_map(|host| [(whole, host), (aimed, host)]));
+        for (piece, host) in pairs {
+            match world.socket_for(piece, host) {
+                Ok((socket, plug)) => {
+                    fits = Some(live::Action::Fit { piece, host, socket, plug });
+                    break;
+                }
+                Err(e) => why = why.or(Some(e)),
+            }
+        }
+    }
+    let action = fits.or_else(|| {
+        let world = &ctx.world.0;
+        held.with.iter().rev().find(|&&p| world.fitted_in(p).is_some()).map(|&piece| live::Action::Unfit { piece })
+    });
+    match action {
+        Some(action) => {
+            ctx.apply(player, action);
+        }
+        None => player.say(why.unwrap_or_else(|| "aim at what it is to be fitted to (Shift+G)".into())),
+    }
+}
+
 /// `G`: picks up what is aimed at; while carrying, turns, tilts, lays flat, sets down or puts back.
 fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, buttons, scroll, grabbed, ctrl, pivot, dir, psize, .. } = *a;
@@ -1810,6 +1876,21 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 item.pitch = (item.pitch - 10.0f32.to_radians()).clamp(-50.0f32.to_radians(), 50.0f32.to_radians());
             }
         }
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if keys.just_pressed(KeyCode::KeyG) && shift {
+            fit_input(ctx, player, a);
+            return;
+        }
+        if ctx.carry.held.as_ref().is_some_and(|i| i.working) {
+            if keys.just_pressed(KeyCode::KeyG) {
+                ctx.carry.held.as_mut().expect("carrying").working = false;
+            } else if keys.just_pressed(KeyCode::KeyX) {
+                ctx.cancel_carry(player, true);
+            } else if grabbed && buttons.pressed(MouseButton::Left) {
+                strike_input(ctx, player, aim, buttons.just_pressed(MouseButton::Left));
+            }
+            return;
+        }
         if let Some(held) = ctx.world.0.held_by(&ctx.sculpt.player_id)
             && let Some(item) = &mut ctx.carry.held
         {
@@ -1820,7 +1901,11 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 ctx.drop_carried_at(target_aim, player);
             }
         } else if (grabbed && buttons.just_pressed(MouseButton::Right)) || keys.just_pressed(KeyCode::KeyX) {
-            ctx.cancel_carry(player, true);
+            let works = !ctx.world.0.edges_in_hand(&ctx.sculpt.player_id).is_empty();
+            match &mut ctx.carry.held {
+                Some(item) if works && !keys.just_pressed(KeyCode::KeyX) => item.working = true,
+                _ => ctx.cancel_carry(player, true),
+            }
         }
     } else if keys.just_pressed(KeyCode::KeyG) {
         ctx.sculpt.active = false;
@@ -1831,6 +1916,8 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let reach = a.reach * 10.0;
         match raycast_placed_id(ctx, pivot, dir, a.psize, reach, true) {
             Some(id) => {
+                // The whole of what it is a piece of, or with Shift the piece alone.
+                let id = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) { id } else { ctx.world.0.whole_of(id) };
                 if ctx.apply(player, live::Action::Grab { id }).is_done() {
                     ctx.take_up(player, id);
                 }
@@ -2004,7 +2091,7 @@ fn look_and_ask(
     if !ctx.world.0.awaits() {
         match ctx.world.0.held_by(&me) {
             None => ctx.carry.held = None,
-            Some(held) if !ctx.carry.is_carrying() => ctx.take_up(&player, held.id),
+            Some(held) if ctx.carry.held.as_ref().is_none_or(|item| item.with != held.with || item.hold != held.hold) => ctx.take_up(&player, held.id),
             Some(_) => {}
         }
     }
@@ -2807,6 +2894,12 @@ fn hud(
         let yaw_deg = item.yaw.to_degrees().rem_euclid(360.0).round() as i32;
         let tilt_deg = item.pitch.to_degrees().round() as i32;
         let speed_pct = (item.speed_factor * 100.0).round() as i32;
+        let edges = world.edges_in_hand(&sculpt.player_id);
+        let left = edges.iter().map(|e| format!("{} {:.0}% left", e.name, 100.0 * live::tools::left(e.worn, e.lasts))).collect::<Vec<_>>().join(", ");
+        if item.working {
+            let does = edges.first().map_or("use", |e| e.does.verb());
+            s += &format!("\nIN HAND: {} ({})  /  {left}  (LMB {does}, G set down, Shift+G fit or take off a piece, X put back)", item.name, format_mass(item.physics.world_mass_kg));
+        } else {
         s += &format!(
             "\nCARRY: {} ({}, pace {}%)  /  {orient}  /  yaw {yaw_deg}° tilt {tilt_deg:+}°  (LMB/G place, H flip flat, R/T turn, Wheel tilt, RMB/X cancel)",
             item.name,
@@ -2815,6 +2908,7 @@ fn hud(
         );
         if let Err(why) = &item.there {
             s += &format!("\n{why}");
+        }
         }
     } else if sculpt.active {
         let r = sculpt.radius(b.size);

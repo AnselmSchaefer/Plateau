@@ -425,7 +425,7 @@ impl Session {
         }
         // A step of a project names what its plan does.
         let planned = match &asked.action {
-            Action::BuildStep { project, step, .. } => self.world.planned(*project, step),
+            Action::BuildStep { project, step, .. } => self.world.step_named(*project, step).and_then(|at| self.world.planned(*project, at)),
             _ => None,
         };
         for module in planned.as_ref().unwrap_or(&asked.action).module_paths() {

@@ -1136,6 +1136,9 @@ impl World {
         if ran.ticks > 0 && self.vehicles_awake() {
             self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran.ticks });
         }
+        if ran.ticks > 0 && self.works_due(ran.ticks) {
+            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Works { ticks: ran.ticks });
+        }
         // What the scripts asked of their relations (phase O), as the actor's.
         let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ran.ties);
         if let Some(why) = refused.into_iter().next() {

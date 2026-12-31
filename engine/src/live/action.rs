@@ -142,6 +142,17 @@ pub enum Action {
     Drop { pos: [f32; 3], rot: [f32; 4] },
     /// What is carried put back where it was picked up.
     Return,
+    /// The element `piece`, in the hand or within reach, fitted by its plug `plug` into the socket
+    /// `socket` of `host`, in the hand or within reach (ISLAND_PLAN.md, I5).
+    Fit { piece: u32, host: u32, socket: u16, plug: u16 },
+    /// The element `piece`, fitted to what is in the hand, taken off it and laid down.
+    Unfit { piece: u32 },
+    /// One stroke of the edge `edge` of `piece`, which is held by its grip or fitted to what is, along
+    /// `dir` from the eye.
+    Use { piece: u32, edge: u16, dir: [f32; 3] },
+    /// `kg` of wood from the pack put into the engine of the element `id`, or as much of that as it
+    /// has room for.
+    Fuel { id: u32, kg: f32 },
     /// The helm of the floating element `id` taken, or let go (`None`).
     Pilot { id: Option<u32> },
     /// What is piloted paddled for `dt` seconds, `forward` and `turn` from -1 to 1.
@@ -217,6 +228,9 @@ pub enum Action {
     /// lead), and is farther from their hand than its length, drawn back to it: slid over the
     /// ground, or floated, as far as it is free to go. Asked by `World::tick` when there is any.
     Draw,
+    /// What the world does by itself over the `ticks` ticks its clock ran (`works`): asked by
+    /// `World::tick` when any of it is due. No one's to undo.
+    Works { ticks: u32 },
     /// The player enters the world (R1), as any action of theirs does: so their body is in it
     /// before they do anything else.
     Join,
@@ -318,6 +332,10 @@ impl Action {
             Action::Remove { .. } => "remove",
             Action::Cut { .. } => "cut",
             Action::Grab { .. } => "grab",
+            Action::Fit { .. } => "fit",
+            Action::Unfit { .. } => "unfit",
+            Action::Use { .. } => "use",
+            Action::Fuel { .. } => "fuel",
             Action::Drop { .. } => "drop",
             Action::Return => "return",
             Action::Pilot { .. } => "pilot",
@@ -336,6 +354,7 @@ impl Action {
             Action::Unrelate { .. } => "unrelate",
             Action::Drive { .. } => "drive",
             Action::Draw => "draw",
+            Action::Works { .. } => "works",
             Action::Join => "join",
             Action::Depart => "depart",
             Action::Tick { .. } => "tick",
@@ -367,7 +386,7 @@ impl Action {
     /// Whether it is the world's own, asked by whoever runs its clock (a window playing alone, a
     /// session): never by a player of a session.
     pub fn is_the_clocks(&self) -> bool {
-        matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
+        matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Works { .. } | Action::Settle)
     }
 
     /// Whether it is about a building made by a design (`projects`).
@@ -408,7 +427,14 @@ impl Action {
             | Action::Lock { id, .. }
             | Action::Notice { id, .. }
             | Action::SendBack { id }
+            | Action::Unfit { piece: id }
+            | Action::Use { piece: id, .. }
+            | Action::Fuel { id, .. }
             | Action::Clear { id } => to(id),
+            Action::Fit { piece, host, .. } => {
+                to(piece);
+                to(host);
+            }
             Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
                 node(from, to);
                 node(other, to);
@@ -443,6 +469,8 @@ impl Action {
                     && params.iter().all(|p| p.is_finite())
             }
             Action::Cut { hit, dir, .. } => f3(hit) && f3(dir),
+            Action::Use { dir, .. } => f3(dir),
+            Action::Fuel { kg, .. } => kg.is_finite(),
             Action::Drop { pos, rot } => f3(pos) && rot.iter().all(|c| c.is_finite()),
             Action::Steer { forward, turn, dt } => forward.is_finite() && turn.is_finite() && dt.is_finite(),
             Action::Interact { at } => f3(at),
@@ -515,6 +543,7 @@ impl Action {
                 fix3(hit);
                 fix3(dir);
             }
+            Action::Use { dir, .. } => fix3(dir),
             Action::Drop { pos, rot } => {
                 fix3(pos);
                 rot.iter_mut().for_each(fix);
@@ -774,8 +803,9 @@ impl World {
         let clock = self.clock;
         self.journal = GraphDelta::default();
         self.inv_journal.clear();
+        self.wear_journal.clear();
         self.pending = Default::default();
-        let pushed = self.history.pushed;
+        let (pushed, changes) = (self.history.pushed, self.history.undo.len());
         // What was falling before it: undone, that falls on.
         let mut left = self.unsettled.clone();
         if let Some(held) = self.held_by(actor.id).filter(|h| h.falling) {
@@ -784,18 +814,26 @@ impl World {
         // Run the resolved action through the ordinary dispatch, refit,
         // support and history paths. The log retains the whole request.
         let request = action;
-        let prepared = self.prepare_project(actor, &request);
-        let planned = match (&request, &prepared) {
-            (Action::BuildStep { project, step, found: false, .. }, Ok(_)) => self.planned(*project, step),
+        let mut stroke = None;
+        let prepared = match &request {
+            Action::Use { piece, edge, dir } => self.prepare_use(actor, *piece, *edge, *dir).map(|(s, change)| {
+                stroke = Some(s);
+                change
+            }),
+            _ => self.prepare_project(actor, &request),
+        };
+        let planned = match &prepared {
+            Ok(Some(super::projects::Change::Step { id, index, found: false, .. })) => self.planned(*id, *index),
             _ => None,
         };
         let action = planned.as_ref().unwrap_or(&request);
-        let planned_carve = matches!(request, Action::BuildStep { .. });
+        let planned_carve = matches!(request, Action::BuildStep { .. }) || (planned.is_some() && stroke.is_some());
         // A protected edit and all it sets in motion commit together. Keep
         // the initiating actor through continuations, including delegated cuts.
         let physical = matches!(
             action,
             Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. } | Action::Upgrade { id: Some(_), .. }
+                | Action::Fit { .. } | Action::Unfit { .. } | Action::Use { .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -805,7 +843,17 @@ impl World {
             || self.rules.areas.iter().any(|a| a.policy_of(&id).is_some_and(|p| !crate::rules::size_allowed(p.place_max, size))));
         let guard = (boundaries || excavation || (physical && planned_carve))
             .then_some(super::falls::Guard { who: &id, size, excavation, boundaries });
-        let rollback = (guard.is_some() || matches!(action, Action::TakeDown { .. })).then(|| {
+        // What is done in several parts is done whole or not at all.
+        let whole = match action {
+            Action::TakeDown { .. } | Action::Fit { .. } | Action::Unfit { .. } => true,
+            Action::Place { module, params, .. } => self.comes_filled(module, params),
+            Action::Upgrade { id: Some(id), module, params, .. } => {
+                let params = if params.is_empty() { self.find(*id).map(|pl| pl.params.clone()).unwrap_or_default() } else { params.clone() };
+                self.is_held(*id) || self.comes_filled(module, &params)
+            }
+            _ => false,
+        };
+        let rollback = (guard.is_some() || whole).then(|| {
             let c = &self.changes;
             (self.state(), self.dirty, (c.composed.len(), c.layers.len(), c.said.len(), c.told.len(), c.falls.len()))
         });
@@ -837,6 +885,15 @@ impl World {
             Action::Cut { id, hit, dir, tool, material } => self.cut(actor, *id, *hit, *dir, *tool, *material),
             Action::Grab { id } => self.grab(actor, *id),
             Action::Drop { pos, rot } => self.drop_held(actor, *pos, *rot),
+            Action::Fit { piece, host, socket, plug } => self.fit(actor, *piece, *host, *socket, *plug),
+            Action::Unfit { piece } => self.unfit(actor, *piece),
+            Action::Fuel { id, kg } => self.refuel(actor, *id, *kg),
+            Action::Use { .. } => match (&prepared, &stroke) {
+                (Err(Refused::Unchanged(why)), _) => Outcome::Unchanged(why.clone()),
+                (Err(Refused::Denied(why)), _) => Outcome::Denied(why.clone()),
+                (Ok(change), Some(stroke)) => self.strike(actor, stroke, change.as_ref()),
+                (Ok(_), None) => Outcome::Denied("no stroke".into()),
+            },
             Action::Return => self.return_held(actor.id),
             Action::Pilot { id } => self.pilot(actor.id, *id),
             Action::Steer { forward, turn, dt } => self.steer(actor, *forward, *turn, *dt),
@@ -854,6 +911,7 @@ impl World {
             Action::Unrelate { kind, from, to } => self.unrelate_declared(actor, kind, from, to),
             Action::Drive { ticks } => self.drive(actor, *ticks),
             Action::Draw => self.draw(actor),
+            Action::Works { ticks } => self.works(*ticks),
             Action::Join => Outcome::Done(self.summary(format!("{} is in the world", actor.id))),
             Action::Depart => self.depart(actor),
             Action::Walk { velocity, on, gaze } => self.walk(actor, *velocity, *on, *gaze),
@@ -880,6 +938,12 @@ impl World {
                 None => Outcome::Unchanged("nothing to settle".into()),
             },
         };
+        if whole && refused.is_none() && let Outcome::Denied(why) = &outcome {
+            refused = Some(why.clone());
+        }
+        if outcome.is_done() && let Some(stroke) = &stroke {
+            self.tire(stroke);
+        }
         // Capture the placement before settling can add unrelated pieces.
         let project_change = if let (Ok(Some(mut change)), Outcome::Done(summary)) = (prepared, &outcome) {
             if let super::projects::Change::Step { component, .. } = &mut change && matches!(action, Action::Place { .. }) {
@@ -904,7 +968,7 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Works { .. } | Action::Walk { .. }
         );
         if refused.is_none() && outcome.is_done()
             && !matches!(
@@ -992,6 +1056,7 @@ impl World {
         // What it did to the graph and player inventories goes with its undo, and is said in its outcome.
         let delta = self.take_journal();
         let inv_delta = self.take_inv_journal();
+        let worn = std::mem::take(&mut self.wear_journal);
         if self.history.pushed != pushed
             && let Some(done) = self.history.undo.last_mut()
         {
@@ -999,6 +1064,7 @@ impl World {
             done.project = project_change;
             done.graph = delta.clone();
             done.inventory = inv_delta.clone();
+            done.worn = worn;
             done.unsettled = left;
         }
         // Its change is the actor's (settling further, the change's it continues), and what of
@@ -1010,11 +1076,14 @@ impl World {
                 _ => id.clone(),
             };
             Arc::make_mut(&mut self.history.undo[n - 1]).author = author;
-            if !self.in_clock {
+            if !self.in_clock && !matches!(action, Action::Works { .. }) {
                 self.after_new_change();
                 self.keep_stakes(&id, feet);
                 self.keep_land(&id, feet.map(|c| c as f32));
             }
+        }
+        if matches!(action, Action::Works { .. }) {
+            self.history.undo.truncate(changes);
         }
         if let Outcome::Done(summary) = &mut outcome {
             summary.graph = delta;
@@ -1022,7 +1091,7 @@ impl World {
         }
         // A move that moved nothing changed nothing: a script asking its raft into the shelf it
         // rests against again and again is not logged each time.
-        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw) && !outcome.is_done();
+        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw | Action::Works { .. }) && !outcome.is_done();
         if !unlogged && self.within.is_none() {
             self.write_log(&id, (feet, size, yaw), clock, &request, &outcome, before);
         }
@@ -1666,6 +1735,10 @@ impl World {
                 self.shaken_by_opening(id);
                 let floating = self.floating.contains_key(&id);
                 self.history.push(WorldAction::PlaceElement(pl));
+                let made = match self.fill(id) {
+                    Ok(made) => made,
+                    Err(why) => return Outcome::Denied(why),
+                };
                 let said = if fitted {
                     format!("placed fitted {name} ({scale:.3}x — press F to interact)")
                 } else if floating {
@@ -1674,7 +1747,7 @@ impl World {
                     format!("placed {name} ({scale:.2}x)")
                 };
                 let mut summary = self.summary(said);
-                summary.added = vec![id];
+                summary.added = std::iter::once(id).chain(made).collect();
                 Outcome::Done(summary)
             }
             Err(e) => {
@@ -1888,6 +1961,7 @@ impl World {
             }
             self.revert_graph(&done.graph, false);
             self.revert_inventory(&done.inventory, false);
+            done.worn.iter().rev().for_each(|&(id, wear, ticks)| self.wear_by((id, wear, -ticks)));
             // What was still falling when it was made falls on; what falls now goes with it.
             if latest {
                 std::mem::swap(&mut self.unsettled, &mut Arc::make_mut(&mut done).unsettled);
@@ -2073,6 +2147,7 @@ impl World {
         }
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
+        done.worn.iter().for_each(|&w| self.wear_by(w));
         self.unsettled_again(&mut done);
         self.trim_others_redo(&done);
         self.history.undo.push(done);
@@ -2094,6 +2169,7 @@ impl World {
             };
             self.revert_graph(&next.graph, true);
             self.revert_inventory(&next.inventory, true);
+            next.worn.iter().for_each(|&w| self.wear_by(w));
             self.unsettled_again(&mut next);
             self.trim_others_redo(&next);
             self.history.undo.push(next);

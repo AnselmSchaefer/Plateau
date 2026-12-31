@@ -1,7 +1,7 @@
-# Writing a Plateau character (`plateau:character@0.2.0`)
+# Writing a Plateau character (`plateau:character@0.3.0`)
 
 A Plateau **character** is a single Rust file (`character.rs`) that compiles to a standalone
-sandboxed `.wasm` module (`plateau:character@0.2.0`). What a character can do is **bounded data**
+sandboxed `.wasm` module (`plateau:character@0.3.0`). What a character can do is **bounded data**
 the engine reads; what it does with it is the engine's physics, never the module's.
 
 ## Structure

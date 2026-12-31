@@ -303,11 +303,14 @@ fn what_cannot_be_carried_over_is_refused_and_changes_nothing() {
     let stump = w.placed.iter().map(|p| p.id).find(|&id| id > 3).unwrap();
     assert_eq!(refused(&mut w, "ann", stump, SPREADING), "Oak Tree is a piece cut from something: only a whole thing can be given a life");
 
-    // Carried, it is set down first.
+    // Carried, it is upgraded in the hands (`held_tools.rs`).
     done(&mut w, place(LOG, [24.0, Y, 26.0], 0.2));
     let log = w.placed.last().unwrap().id;
     done(&mut w, Action::Grab { id: log });
-    assert_eq!(refused(&mut w, "ann", log, TREE), "Felled Log is being carried: set it down first");
+    let plan = shown(&mut w, "ann", Some(log), TREE, &[]).unwrap();
+    assert_eq!(plan.notes, ["it is another shape"]);
+    done(&mut w, asked(&plan, Some(log), TREE));
+    assert!(w.is_held(log) && w.find(log).unwrap().module == TREE);
 }
 
 #[test]
@@ -535,7 +538,7 @@ fn a_character_is_upgraded_in_place_and_never_drops_what_it_holds() {
     const STRONG: &str = "characters/modules/strong-person.wasm";
     let src = include_str!("../../characters/strong-person/character.rs");
     let leaper = guest("characters", "leaper", &revised(src, &[("jump: 0.25 * h", "jump: 0.6 * h"), ("\"Strong Person\"", "\"Leaping Person\"")]));
-    let feeble = guest("characters", "feeble", &revised(src, &[("strength: 3800.0 * r * r * r", "strength: 2.0"), ("\"Strong Person\"", "\"Feeble Person\"")]));
+    let feeble = guest("characters", "feeble", &revised(src, &[("strength: 3800.0 * r * r * r", "strength: 2.0"), ("1e+01 * s * s * s", "1.0"), ("\"Strong Person\"", "\"Feeble Person\"")]));
     let mut w = open(garden());
     let mut me = body();
     let mut act = |w: &mut World, action: Action| w.apply_settled(Actor { id: "ann", body: &mut me }, action);

@@ -89,7 +89,7 @@ impl World {
     }
 
     /// Whether `actor` may tie, fix or join the element `id` (as they may cut or carry it).
-    fn may_relate(&mut self, actor: &str, node: &Node) -> Result<(), String> {
+    pub(super) fn may_relate(&mut self, actor: &str, node: &Node) -> Result<(), String> {
         let Node::Element(id) = node else { return Ok(()) };
         if let Some(why) = self.staked_off_thing(actor, *id) {
             return Err(why);
@@ -110,6 +110,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn relate_declared(&mut self, actor: &Actor<'_>, kind: &str, from: &Node, to: &Node, values: &[f32], from_at: Option<[f32; 3]>, to_at: Option<[f32; 3]>) -> Outcome {
         let kind = match Kind::from_name(kind) {
+            Some(Kind::Declared(n)) if n.namespace() == crate::graph::ENGINE_NAMESPACE => return Outcome::Denied(format!("`{kind}` is written by fitting one thing into another")),
             Some(k @ Kind::Declared(_)) if self.graph.declaration(k).is_some() => k,
             Some(Kind::Declared(_)) => return Outcome::Denied(format!("no module or rule book here declares `{kind}`")),
             Some(_) => return Outcome::Denied(format!("`{kind}` is a relation only the engine writes")),
@@ -157,6 +158,9 @@ impl World {
         let Some(kind @ Kind::Declared(_)) = Kind::from_name(kind) else {
             return Outcome::Denied(format!("`{kind}` is not a declared kind of relation: only the engine ends its own"));
         };
+        if kind == super::fitted::fitted() {
+            return Outcome::Denied("what is fitted is taken off, not untied".into());
+        }
         let Some(rel) = self.graph.get(kind, from, to) else {
             return Outcome::Unchanged(format!("{} {} {} not", self.node_name(from), kind.name(), self.node_name(to)));
         };
@@ -182,7 +186,7 @@ impl World {
         let local = |n: &Node, hit: [f32; 3]| n.clone().element().and_then(|id| self.find(id)).map(|pl| pl.transform().world_to_local_point(hit));
         let order: Vec<String> = [namespace(from), namespace(to), Some(crate::graph::WORLD_NAMESPACE.to_string())].into_iter().flatten().collect();
         let (from_at, to_at) = (local(from, from_hit), local(to, to_hit));
-        for ns in order {
+        for ns in order.into_iter().filter(|ns| ns != crate::graph::ENGINE_NAMESPACE) {
             for d in self.graph.kinds().filter(|d| d.name.namespace() == ns) {
                 let (values, from_at, to_at) = if d.mounts_at_anchor() {
                     let (Node::Element(child), Node::Element(host)) = (from, to) else { continue };
@@ -324,7 +328,8 @@ impl World {
                     let given = if is_from { v.from_at } else { v.to_at };
                     // What is mounted at one of a body's anchors (it has its number) has its own middle there.
                     let mounted = || if is_from { Some([0.0; 3]) } else { self.find(r.from.clone().element()?).map(|rider| tf.world_to_local_point(rider.pos)) };
-                    let anchor = if d.mounts_at_anchor() { mounted() } else { given };
+                    // (Fitted, it says where itself.)
+                    let anchor = if d.mounts_at_anchor() { given.or_else(mounted) } else { given };
                     anchor.and_then(holder).and_then(|k| pieces.get(k).copied()).into_iter().collect()
                 }
             };
@@ -340,13 +345,6 @@ impl World {
     /// The declared relations the element `id` is an end of, before it is cut apart or split.
     pub(super) fn declared_of_element(&self, id: u32) -> Vec<Relation> {
         self.graph.declared_of(&Node::Element(id)).collect()
-    }
-
-    /// The declared relations moving the element `id` (carried and set down, fallen) ends.
-    pub(super) fn unrelate_moved_declared(&mut self, id: u32) {
-        for r in self.graph.ended_by_moving(&Node::Element(id)) {
-            self.unrelate(&r);
-        }
     }
 
     /// The relations of declared kinds each element is in, as `host.relations` answers it: given

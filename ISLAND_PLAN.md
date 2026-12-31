@@ -1294,7 +1294,7 @@ recording changed: the vehicles end near where they did, the copter on its
 ledge instead of ploughing down it. The two isolated I0 poses are kept as
 probes. Driven on, the boat and car never go deeper and come apart within
 tolerance (`the_rowboat_and_the_amphibious_car_come_apart`). The copter goes
-no deeper (`the_quadcopter_goes_no_deeper_into_terrain`) but stays lodged
+no deeper (since I5 `the_quadcopter_comes_out_of_the_ledge`) but stays lodged
 7.5 cm into a thin stone slab, whose middle any way out crosses.
 `a_carved_house_rises_on_the_deck_with_its_window` now reads *growth space
 occupied* while the tiny stands on the deck, and the deck rests on no one.
@@ -1303,10 +1303,9 @@ ignored. Engine and net Clippy passed with warnings denied. No contract,
 module or save format changed. Interactive play and other machines remain
 unconfirmed.
 
-Open. A lodged body is not freed (I5). The reverse check covers mesh
-vehicles; a carved vehicle's own solid is its cells, so other vehicles'
-points are not yet asked of it. Non-vehicle elements are kept out of
-vehicles only by the vehicle's own points, as the law asks.
+Closed by I5: a lodged body is freed, and a carved vehicle's own solid, its
+cells, is asked about other vehicles' points too. Open: non-vehicle elements
+are kept out of vehicles only by the vehicle's own points, as the law asks.
 
 **Preservation follow-up, 2026-12-20.** The original room trial checked
 the stairs in its test driver. Without that check the live project issued
@@ -1909,7 +1908,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-The engine gives `plateau:region@0.16.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and reads `plateau-world 16`. While the single-contract rule applies, replace
+The engine gives `plateau:region@0.17.0`, `plateau:character@0.3.0`, `plateau:blueprint@1` and reads `plateau-world 17`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

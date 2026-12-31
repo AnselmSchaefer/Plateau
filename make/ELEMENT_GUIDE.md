@@ -80,7 +80,7 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
 - Answer `Some` at every point or `None` at every point, whatever the params.
 - What it opens must be within its bounds, as everything it answers is.
 
-## What is fastened to what (`plateau:region@0.16.0` on; required)
+## What is fastened to what (`plateau:region@0.17.0` on; required)
 
 Players saw, carve, fell and carry what you make, and only you know what of it hangs on what. The
 solids that do not move are your element's **body** and say nothing. **Every mesh that is not solid,

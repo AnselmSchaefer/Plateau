@@ -198,7 +198,7 @@ impl World {
                 let tf = self
                     .place_to_set_down(held.id, PlacementTransform::with_rot(feet, held.from.rot, scale))
                     .map_err(|why| format!("{what} is too heavy for {name}, and there is {why}"))?;
-                set_down = Some((held.id, tf, what));
+                set_down = Some((tf, what));
             }
         }
         // An element's seat it no longer fits, or a control it can no longer work, it leaves.
@@ -227,16 +227,8 @@ impl World {
                 notes.push("stood up from seat".into());
             }
         }
-        if let Some((id, tf, what)) = set_down {
-            self.release_held(actor.id, tf, true, Some(&mut *actor.body));
-            self.shaken(id);
-            self.unrelate_moved(id);
-            if self.physics_of(id).is_some_and(|p| p.rooted) && !self.graph.contains(&Relation::uprooted(id)) {
-                self.relate(Relation::uprooted(id));
-            }
-            self.settle_relations(id);
-            self.pending.mend.insert(id);
-            self.pending.unsteady.insert(id);
+        if let Some((tf, what)) = set_down {
+            self.set_down(actor.id, tf, Some(&mut *actor.body));
             notes.push(format!("dropped {what} (too heavy for {name})"));
         }
         if let Some(boat_id) = self.piloting.get(actor.id).copied()
@@ -282,6 +274,7 @@ impl World {
         self.relate(Relation::plays_as(actor.id, &after.module));
         let after_size = after.spec.body.height;
         self.history.push(WorldAction::Become { player: actor.id.to_string(), before, after: Some(after), before_size, after_size });
+        self.hold_anew(actor.id, after_size);
         self.dirty = true;
     }
 

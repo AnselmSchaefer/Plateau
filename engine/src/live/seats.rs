@@ -386,6 +386,20 @@ impl World {
             .collect()
     }
 
+    /// What weighs on the body `id` besides itself: who sits in it (`aboard_at`), and what is fastened
+    /// to it, each piece where its middle is.
+    pub(super) fn load_at(&self, id: u32, actor: Option<(&str, f32)>) -> Vec<(f32, [f32; 3])> {
+        let mut load = self.aboard_at(id, actor);
+        let along = self.goes_along(id);
+        if let Some(on) = self.find(id).filter(|_| !along.is_empty()).map(|p| p.transform()) {
+            load.extend(along.into_iter().filter_map(|e| {
+                let (at, phys) = (self.find(e)?.transform(), self.physics_of(e)?);
+                Some((phys.world_mass_kg, on.world_to_local_point(at.local_to_world_point(phys.local_center))))
+            }));
+        }
+        load
+    }
+
     /// `Leave`: the actor gets up from their seat (and stops working what they work), standing
     /// beside it if there is room there, else on it.
     pub(super) fn leave(&mut self, actor: &mut Actor<'_>) -> Outcome {

@@ -7,7 +7,6 @@ use super::{World, WorldAction};
 use crate::Material;
 use crate::compose::{PlacementTransform, quat_rotate};
 use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, choose_cut_plane, format_mass};
-use crate::graph::Relation;
 use crate::math;
 use crate::math::Exact;
 use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
@@ -78,7 +77,7 @@ impl World {
         };
         let cut = match limb {
             Some(l) => PartitionCut::Mask { for_rest: l.for_rest, for_part: l.for_part, grid: l.grid, labels: l.labels, part: crate::limb::PART },
-            None => PartitionCut::Plane { plane, nudge },
+            None => PartitionCut::Plane { plane, nudge, kerf: 0.0 },
         };
         let res = match self.partition_element(id, cut, false, Some(&mut *actor.body)) {
             Ok(res) => res,
@@ -130,12 +129,17 @@ impl World {
         match check_carry_with_strength(&phys, self.is_sdf_element(&pl), actor.body.size, max_mass_kg, extra_kg) {
             CarryDecision::Blocked(reason) => Outcome::Denied(reason),
             CarryDecision::Allowed { .. } => {
+                let along = self.goes_along(id);
                 self.take_held(actor.id, id);
+                for e in along {
+                    self.shaken(e);
+                }
                 // What leaned on it, or lay on it, is asked now: once it is set down elsewhere, nothing
                 // near it says what it stood by (hand test, G21: a crown stayed up on one bough).
                 self.shaken(id);
                 let name = self.element_name(id);
-                Outcome::Done(self.summary(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
+                let how = if self.held_by(actor.id).is_some_and(|h| h.hold.is_some()) { "holding" } else { "carrying" };
+                Outcome::Done(self.summary(format!("{how} {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
             }
         }
     }
@@ -165,19 +169,7 @@ impl World {
                 return Outcome::Denied(why);
             }
         }
-        self.release_held(actor.id, tf, true, Some(&mut *actor.body));
-        self.shaken(held.id);
-        self.unrelate_moved(held.id);
-        // Carried away, its roots hold in nothing: a half stump sawn down its length, set down
-        // tilted on a root, stood so (played by hand, 2026-11-28).
-        if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&Relation::uprooted(held.id)) {
-            self.relate(Relation::uprooted(held.id));
-        }
-        self.settle_relations(held.id);
-        // How it was set down is asked like anything whose support changed: it tips if its mass
-        // is not over what it touches.
-        self.pending.mend.insert(held.id);
-        self.pending.unsteady.insert(held.id);
+        self.set_down(actor.id, tf, Some(&mut *actor.body));
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("placed {name} down")))
     }
@@ -196,8 +188,10 @@ impl World {
         self.release_held(player, from, from != held.from, None);
         // What held it there may have gone meanwhile. (With nothing changed there, it lies as it did.)
         if held.falling || held.shaken || from != held.from {
-            self.pending.mend.insert(held.id);
-            self.pending.unsteady.insert(held.id);
+            for id in held.all() {
+                self.pending.mend.insert(id);
+                self.pending.unsteady.insert(id);
+            }
         }
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("returned {name}")))

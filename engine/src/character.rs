@@ -1,5 +1,5 @@
 //! Player-made characters (`WORLD_PLAN.md`, phase L): a sandboxed `.wasm` module
-//! (`plateau:character@0.2.0`) checked on load, run in Wasmtime with zero host capabilities beyond
+//! (`plateau:character@0.3.0`) checked on load, run in Wasmtime with zero host capabilities beyond
 //! its seed and pure-data params, returning bounded body, capability, and ability data that the
 //! engine turns into physics.
 
@@ -19,8 +19,8 @@ use crate::modules::{ModuleCheck, SavedModule, locate};
 use crate::wasm::{FUEL_PER_CALL, FUEL_TO_DESCRIBE, LONGEST_NAME, Limits, MOST_PARAMS};
 use crate::{LARGEST, Material, MeshData, Result, SMALLEST, Vertex};
 
-/// The character host interface (`plateau:character/host@0.2.0`).
-pub const HOST: &str = "plateau:character/host@0.2.0";
+/// The character host interface (`plateau:character/host@0.3.0`).
+pub const HOST: &str = "plateau:character/host@0.3.0";
 /// The host interface of any version, to say so when a module was made for another.
 const ANY_HOST: &str = "plateau:character/host@";
 
@@ -29,6 +29,7 @@ pub const MOST_CHAR_VERTICES: usize = 16_384;
 pub const MOST_CHAR_INDICES: usize = 49_152;
 pub const MOST_BALLS: usize = 8;
 pub const MOST_ABILITIES: usize = 8;
+pub const MOST_HANDS: usize = 4;
 /// The most mesh parts a character may declare.
 pub const MOST_PARTS: usize = 24;
 /// The most limb index a `shoulder`/`elbow`/`hip`/`knee`/`ankle` joint may carry (matches `gait::MOST_LEGS`).
@@ -39,12 +40,14 @@ use crate::math::PERSON_HEIGHT as PERSON_H;
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 
 const IMPORTS: [Signature; 2] = [("seed", &[], &[I64]), ("params", &[I32], &[])];
-const EXPORTS: [Signature; 6] = [
+const EXPORTS: [Signature; 8] = [
     ("body", &[], &[I32]),
     ("cabi_post_body", &[I32], &[]),
     ("capabilities", &[], &[I32]),
     ("abilities", &[], &[I32]),
     ("cabi_post_abilities", &[I32], &[]),
+    ("hands", &[], &[I32]),
+    ("cabi_post_hands", &[I32], &[]),
     ("cabi_realloc", &[I32, I32, I32, I32], &[I32]),
 ];
 
@@ -72,7 +75,7 @@ impl BodyShape {
     }
 }
 
-/// Which joint a character mesh part hangs from (mirrors `plateau:character@0.2.0`'s `joint`).
+/// Which joint a character mesh part hangs from (mirrors `plateau:character@0.3.0`'s `joint`).
 /// The renderer turns each joint every frame from the body's motion, as it does the built-in
 /// figure's joints; child joints hang from their parent (`Knee(i)` from `Hip(i)`,
 /// `Elbow(i)` from `Shoulder(i)`, `Neck` and `Shoulder(i)` from `Chest`), if the character has a
@@ -240,12 +243,48 @@ pub struct Ability {
     pub verb: AbilityVerb,
 }
 
-/// Validated character specification loaded from a `plateau:character@0.2.0` `.wasm` module.
+/// A hand (ISLAND_PLAN.md, I5): where what has a grip is held, in character-local metres as the arm
+/// `limb` hangs. Known by its `id` from one version of the character to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hand {
+    pub id: u16,
+    pub limb: u32,
+    pub at: [f32; 3],
+    /// The way out of its thumb side, and the way its knuckles look: square to one another.
+    pub along: [f32; 3],
+    pub front: [f32; 3],
+    /// How thick a handle it closes about (metres).
+    pub opening: f32,
+    /// The heaviest thing it holds to work with (kg).
+    pub lifts: f32,
+}
+
+impl Hand {
+    /// The hands of a body with no character module, `height` metres tall: its right, then its left
+    /// (`docs/ISLAND_TOOLS.md` measured what they hold).
+    pub fn standard(height: f32) -> [Hand; 2] {
+        let r = (height / PERSON_H).most(1e-4);
+        let hand = |id: u16, side: f32| Hand {
+            id,
+            limb: u32::from(id == 1),
+            at: [side * 0.135 * height, 0.44 * height, -0.02 * height],
+            along: [0.0, 0.0, -1.0],
+            front: [side, 0.0, 0.0],
+            opening: 0.045 * r,
+            lifts: 5.0 * r * r * r,
+        };
+        [hand(1, 1.0), hand(2, -1.0)]
+    }
+}
+
+/// Validated character specification loaded from a `plateau:character@0.3.0` `.wasm` module.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CharacterSpec {
     pub body: BodySpec,
     pub capabilities: Capabilities,
     pub abilities: Vec<Ability>,
+    #[serde(default)]
+    pub hands: Vec<Hand>,
 }
 
 impl CharacterSpec {
@@ -396,6 +435,23 @@ impl CharacterSpec {
                 AbilityVerb::Leap(v) => check_range(&format!("ability {} (leap)", a.name), v, 1.0, 2.0)?,
             }
         }
+        if self.hands.len() > MOST_HANDS {
+            bail!("character has {} hands, at most {MOST_HANDS}", self.hands.len());
+        }
+        for (i, hand) in self.hands.iter().enumerate() {
+            if hand.id == 0 || self.hands[..i].iter().any(|o| o.id == hand.id) {
+                bail!("character hand #{i} needs an id of its own, not 0: {}", hand.id);
+            }
+            if hand.limb >= MOST_LIMB_INDEX {
+                bail!("character hand {} is on arm {}, at most {}", hand.id, hand.limb, MOST_LIMB_INDEX - 1);
+            }
+            let unit = |v: [f32; 3]| v.iter().all(|c| c.is_finite()) && (crate::math::len3(v) - 1.0).abs() <= 0.01;
+            if !hand.at.iter().all(|c| c.is_finite() && c.abs() <= 1.5 * h) || !unit(hand.along) || !unit(hand.front) || crate::math::dot3(hand.along, hand.front).abs() > 0.02 {
+                bail!("character hand {} is out of place: {hand:?}", hand.id);
+            }
+            check_range(&format!("hand {} opening", hand.id), hand.opening, 0.0, 0.06 * h)?;
+            check_range(&format!("hand {} lifts", hand.id), hand.lifts, 0.0, c.strength)?;
+        }
         Ok(())
     }
 }
@@ -488,6 +544,11 @@ impl CapabilityCaps {
                     *v *= ratio;
                 }
             }
+            for h in &mut out.hands {
+                h.at = h.at.map(|c| c * ratio);
+                h.opening *= ratio;
+                h.lifts *= ratio * ratio * ratio;
+            }
         }
         if let Some(ms) = self.max_speed {
             out.capabilities.walk = out.capabilities.walk.least(ms);
@@ -496,6 +557,9 @@ impl CapabilityCaps {
         }
         if let Some(mk) = self.max_strength {
             out.capabilities.strength = out.capabilities.strength.least(mk);
+            for h in &mut out.hands {
+                h.lifts = h.lifts.least(mk);
+            }
         }
         if self.deny_abilities.iter().any(|d| d == "climb") {
             out.capabilities.grip = out.capabilities.grip.least(0.49);
@@ -581,7 +645,7 @@ impl CapabilityCaps {
     }
 }
 
-/// Strict static sandbox check for a `plateau:character@0.2.0` `.wasm` module.
+/// Strict static sandbox check for a `plateau:character@0.3.0` `.wasm` module.
 pub fn check_character(module: &[u8]) -> std::result::Result<(), Vec<String>> {
     if module.len() > MOST_BYTES {
         return Err(vec![format!("it is {} KB, more than the {} KB a character may be", module.len() / 1024, MOST_BYTES / 1024)]);
@@ -668,14 +732,14 @@ pub fn check_character(module: &[u8]) -> std::result::Result<(), Vec<String>> {
             None => why.push(format!("it does not provide `{name}`")),
             Some((_, _, i)) => {
                 if funcs.get(*i as usize).and_then(|&t| signature(&types, t)) != Some((params.to_vec(), results.to_vec())) {
-                    why.push(format!("its `{name}` does not match plateau:character@0.2.0"));
+                    why.push(format!("its `{name}` does not match plateau:character@0.3.0"));
                 }
             }
         }
     }
     for (name, kind, _) in &exported {
         if *kind == ExternalKind::Func && !EXPORTS.iter().any(|(n, _, _)| n == name) {
-            why.push(format!("it gives `{name}`, which is not part of plateau:character@0.2.0"));
+            why.push(format!("it gives `{name}`, which is not part of plateau:character@0.3.0"));
         }
     }
     if why.is_empty() { Ok(()) } else { Err(why) }
@@ -744,7 +808,7 @@ impl<'a> Bytes<'a> {
     }
 }
 
-/// Compiled `plateau:character@0.2.0` module, checked and ready to evaluate for any seed & params.
+/// Compiled `plateau:character@0.3.0` module, checked and ready to evaluate for any seed & params.
 pub struct CompiledCharacter {
     engine: Engine,
     module: Module,
@@ -797,6 +861,8 @@ impl CompiledCharacter {
         let f_caps: TypedFunc<(), i32> = instance.get_typed_func(&mut store, "capabilities")?;
         let f_abilities: TypedFunc<(), i32> = instance.get_typed_func(&mut store, "abilities")?;
         let post_abilities: TypedFunc<i32, ()> = instance.get_typed_func(&mut store, "cabi_post_abilities")?;
+        let f_hands: TypedFunc<(), i32> = instance.get_typed_func(&mut store, "hands")?;
+        let post_hands: TypedFunc<i32, ()> = instance.get_typed_func(&mut store, "cabi_post_hands")?;
 
         // 1. body()
         let ret = f_body.call(&mut store, ())? as u32;
@@ -918,7 +984,36 @@ impl CompiledCharacter {
         };
         post_abilities.call(&mut store, aret as i32)?;
 
-        let spec = CharacterSpec { body, capabilities, abilities };
+        // 4. hands()
+        if self.limits.fuel_per_sample.is_some() {
+            store.set_fuel(FUEL_PER_CALL)?;
+        }
+        let hret = f_hands.call(&mut store, ())? as u32;
+        let hands = {
+            let d = Bytes(memory.data(&store));
+            let (ptr, len) = (d.u32(hret)?, d.u32(Bytes::add(hret, 4)?)? as usize);
+            if len > MOST_HANDS {
+                bail!("character has {len} hands, at most {MOST_HANDS}");
+            }
+            // A `hand`: its id (2 bytes, 2 of padding), its limb, three points, two numbers: 52 bytes.
+            let rows = d.slice(ptr, len, 52)?;
+            rows.as_chunks::<52>().0.iter().map(|row| {
+                let f = |o: usize| f32::from_le_bytes(row[o..o + 4].try_into().unwrap());
+                let pt = |o: usize| [f(o), f(o + 4), f(o + 8)];
+                Hand {
+                    id: u16::from_le_bytes([row[0], row[1]]),
+                    limb: u32::from_le_bytes(row[4..8].try_into().unwrap()),
+                    at: pt(8),
+                    along: pt(20),
+                    front: pt(32),
+                    opening: f(44),
+                    lifts: f(48),
+                }
+            }).collect()
+        };
+        post_hands.call(&mut store, hret as i32)?;
+
+        let spec = CharacterSpec { body, capabilities, abilities, hands };
         spec.validate()?;
         Ok(spec)
     }

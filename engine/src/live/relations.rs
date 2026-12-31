@@ -644,18 +644,26 @@ impl World {
     /// The element `id` has moved: what rested on it, or was fixed to it, is so no longer, and it
     /// no longer fills or is fixed to what it was.
     pub(super) fn unrelate_moved(&mut self, id: u32) {
-        let node = Node::Element(id);
-        let gone: Vec<Relation> = self
-            .graph
-            .touching(&node)
-            .into_iter()
-            .filter(|r| (r.to == node && crate::graph::Graph::rests_on_host(r.kind)) || (r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)))
-            .collect();
-        for r in gone {
-            self.unrelate(&r);
+        self.unrelate_moved_together(&[id]);
+    }
+
+    /// The elements `ids` have moved as one: what ties or rests them on one another stays.
+    pub(super) fn unrelate_moved_together(&mut self, ids: &[u32]) {
+        for &id in ids {
+            let node = Node::Element(id);
+            let among = |n: &Node| *n != node && n.clone().element().is_some_and(|e| ids.contains(&e));
+            let mut gone: Vec<Relation> = self
+                .graph
+                .touching(&node)
+                .into_iter()
+                .filter(|r| (r.to == node && crate::graph::Graph::rests_on_host(r.kind)) || (r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)))
+                .collect();
+            // And its declared relations whose kinds end when it is moved (phase O).
+            gone.extend(self.graph.ended_by_moving(&node));
+            for r in gone.into_iter().filter(|r| !among(&r.from) && !among(&r.to)) {
+                self.unrelate(&r);
+            }
         }
-        // And its declared relations whose kinds end when it is moved (phase O).
-        self.unrelate_moved_declared(id);
     }
 
     /// The placed scene element (unpromoted or promoted, never an SDF landform or carried element)

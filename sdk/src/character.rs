@@ -1,8 +1,8 @@
 //! Player-made characters (`WORLD_PLAN.md`, phase L): a sandboxed `.wasm` module
-//! (`plateau:character@0.2.0`) declaring its body, bounded capabilities, and abilities as data.
+//! (`plateau:character@0.3.0`) declaring its body, bounded capabilities, and abilities as data.
 
 pub use crate::character_bindings::plateau::character::types::{
-    Ability, Ball, BodySpec, Capabilities, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
+    Ability, Ball, BodySpec, Capabilities, Hand, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
     Part as CharacterPart, Point as CharacterPoint, Shape, Verb, Vertex as CharacterVertex,
 };
 
@@ -18,9 +18,24 @@ pub trait Character: 'static {
     fn abilities(&self) -> Vec<Ability> {
         Vec::new()
     }
+    /// Its hands (ISLAND_PLAN.md, I5): where it holds what has a grip, to work with it. None by
+    /// default: it carries things, and works with none.
+    fn hands(&self) -> Vec<Hand> {
+        Vec::new()
+    }
 }
 
-/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.2.0`).
+impl Hand {
+    /// The hand `id` on arm `limb`, its palm at `at` as the arm hangs: a handle in it runs `along`
+    /// out of its thumb side, its knuckles look `front`. It closes about a handle up to `opening`
+    /// metres thick and holds up to `lifts` kg.
+    pub fn new(id: u16, limb: u32, at: [f32; 3], along: [f32; 3], front: [f32; 3], opening: f32, lifts: f32) -> Hand {
+        let p = |v: [f32; 3]| CharacterPoint { x: v[0], y: v[1], z: v[2] };
+        Hand { id, limb, at: p(at), along: p(along), front: p(front), opening, lifts }
+    }
+}
+
+/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.3.0`).
 pub fn character_params() -> Vec<f32> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -138,7 +153,7 @@ impl std::ops::DerefMut for PartsBuilder {
     }
 }
 
-/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.2.0`
+/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.3.0`
 /// `.wasm` module (`character!(NimbleTiny);`).
 #[macro_export]
 macro_rules! character {
@@ -174,6 +189,10 @@ macro_rules! character {
 
                 fn abilities() -> ::std::vec::Vec<$crate::character::Ability> {
                     with(|c| $crate::character::Character::abilities(c))
+                }
+
+                fn hands() -> ::std::vec::Vec<$crate::character::Hand> {
+                    with(|c| $crate::character::Character::hands(c))
                 }
             }
 
