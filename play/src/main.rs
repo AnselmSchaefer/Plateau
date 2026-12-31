@@ -25,6 +25,7 @@ mod drive_tour;
 mod far;
 mod figure;
 mod flags;
+mod flames;
 mod joins;
 mod hang;
 mod place;
@@ -525,7 +526,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, (place::place_ghost, refine::show).chain(), figure::animate, carry::sync_visuals, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, (place::place_ghost, refine::show).chain(), figure::animate, carry::sync_visuals, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show, flames::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -810,7 +811,7 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(6.0), left: px(6.0), padding: UiRect::axes(px(6.0), px(4.0)), ..default() }, legible(), Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt; LMB works with a tool; Shift+G fits pieces together)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop (Shift+K a loose thing into the pack, or wood out of it into an engine)  /  G grab & carry (H flat, R/T turn, Wheel tilt; LMB works with a tool; Shift+G fits pieces together)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design, or ask for one in words (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 for good, again twice let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
@@ -1740,6 +1741,10 @@ fn tie_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 /// `K`: chops the placed object aimed at.
 fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, pivot, dir, psize, .. } = *a;
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if keys.just_pressed(KeyCode::KeyK) && shift {
+        return stow_input(ctx, player, a);
+    }
     if keys.just_pressed(KeyCode::KeyK) && !ctx.carry.is_carrying() {
         ctx.sculpt.active = false;
         ctx.sculpt.aim = None;
@@ -1765,6 +1770,27 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         }
     }
 
+}
+
+/// How much wood one puts into an engine at a time (kg).
+const ARMFUL: f32 = 5.0;
+
+/// `Shift+K`: wood from the pack into the engine aimed at, or in the hand; else what is aimed at, or in
+/// the hand, into the pack.
+fn stow_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    let me = ctx.sculpt.player_id.clone();
+    let aimed = aimed_element(ctx, a, a.reach * 10.0).map(|(id, _)| id);
+    let world = &ctx.world.0;
+    let held = world.held_by(&me).map(|h| h.id);
+    let engine = aimed.into_iter().chain(held).flat_map(|id| [id].into_iter().chain(world.goes_along(id))).find(|&id| world.fuel(id).is_some());
+    let action = match (engine, held.or(aimed)) {
+        (Some(id), _) => live::Action::Fuel { id, kg: ARMFUL },
+        (None, Some(id)) => live::Action::Stow { id },
+        (None, None) => return player.say("aim at an engine to fuel, or at something loose to put by (Shift+K)"),
+    };
+    if ctx.apply(player, action).is_done() && held.is_some_and(|id| ctx.world.0.find(id).is_none()) {
+        ctx.carry.held = None;
+    }
 }
 
 /// `X` (not carrying): a character with a shove ability shoves the loose object aimed at, the way
@@ -2887,6 +2913,13 @@ fn hud(
     if world.counts_material_in(here) && !inv.is_empty() {
         let pace = (world.carry_speed_factor(&sculpt.player_id, b.size) * 100.0).round() as i32;
         s += &format!("\nPACK: {} (pace {pace}%) — {}", format_mass(inv.total_mass_kg()), inv.summary());
+    }
+    // What is left to burn in the engine one sits over or holds.
+    let mine = world.seat_of(me).map(|(id, _)| id).into_iter().chain(world.held_by(me).map(|h| h.id));
+    for id in mine.flat_map(|id| [id].into_iter().chain(world.goes_along(id).into_iter().filter(move |&e| e != id))) {
+        if let Some((has, most)) = world.fuel(id) {
+            s += &format!("\nFUEL: {}  {:.1} of {:.1} MJ{}", world.element_name(id), has as f32 / 1e6, most as f32 / 1e6, if has == 0 { "  — empty (Shift+K puts wood in)" } else { "" });
+        }
     }
     let grabbed = cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
     if let Some(item) = &carry.held {
