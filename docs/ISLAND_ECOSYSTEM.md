@@ -128,7 +128,7 @@ A proposal that takes fire as the first of the *properties that come later* is i
 - **The authors are ours.** The different creators of the plan are different files of one session, held
   apart by using the guides and the contract only. Nobody outside has made any of it yet.
 - **By hand it is untried.** The tests are scripts. What it is like at a keyboard is for the
-  [hand test](FIX_PLAN.md).
+  [hand test](HAND_TEST_I5.pdf).
 - The house of the demonstration is the small one of the garden, not the hillside house of seed 1.
 - Nothing that lives dies of itself, in the cold or of age. A drought, a disease or a frost has nothing
   to act with.

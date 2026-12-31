@@ -120,7 +120,7 @@ Written 2026-12-30, at the end of the user's second round of testing, for a sess
 |---|---|---|---|
 | 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | done 2026-12-30, and tried by the user the same day: good, but for G76 (group 10) |
 | 9 | Sawing | G72, G75 | done 2026-12-31 |
-| then | Milestone I5 of the island plan, built anew on `island-i5-anew`: [what it is](ISLAND_ECOSYSTEM.md) | none | built 2026-12-31, to be tried by hand |
+| then | Milestone I5 of the island plan, built anew on `island-i5-anew`: [what it is](ISLAND_ECOSYSTEM.md) | none | built 2026-12-31, to be tried by hand: [the list](HAND_TEST_I5.pdf) |
 | 10 | Water and what floats | G77, G73, G69, G78, G79, G71, G76, G82, G81, G89, G94 | open |
 | 11 | People, and what moves by them | G85, G80, G93, G105, G106 (G70 done 2026-12-30) | open |
 | 12 | How ground and plants look | G102, G97, G98, G84, G74 | open |
