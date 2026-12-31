@@ -27,6 +27,7 @@
 
 pub mod action;
 mod afloat;
+mod births;
 mod buried;
 pub mod characters;
 mod clearance;
@@ -39,6 +40,7 @@ pub mod feet;
 mod growth;
 pub mod hands;
 pub mod features;
+pub mod fire;
 pub mod history;
 mod land;
 pub mod lives;
@@ -1064,7 +1066,12 @@ impl World {
     }
 
     pub fn physics_of(&self, id: u32) -> Option<ObjectPhysics> {
-        self.runtime.physics_of(id)
+        let mut p = self.runtime.physics_of(id)?;
+        // What has burnt of it weighs nothing.
+        if let Some(c) = self.conditions.get(id).filter(|c| c.burnt > 0) {
+            p.world_mass_kg = (p.world_mass_kg - c.burnt as f32 * 1e-6).most(0.05 * p.world_mass_kg);
+        }
+        Some(p)
     }
 
     pub fn alloc_id(&mut self) -> u32 {
@@ -1372,18 +1379,27 @@ impl World {
     /// Places `pl` (its id already allocated): spawned, in the SDF if it is an SDF element or
     /// promoted, settled on water if it floats; `body`, if given, lifted out of it. Its name.
     pub fn spawn_placed(&mut self, pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
-        self.spawn_placed_inner(pl, body, true)
+        self.spawn_placed_inner(pl, body, Begins::Anew)
     }
 
     /// Places a newly partitioned fragment without running `initial` (its lifecycle classification
     /// belongs to `partition_element`).
     pub(super) fn spawn_placed_fragment(&mut self, pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
-        self.spawn_placed_inner(pl, body, false)
+        self.spawn_placed_inner(pl, body, Begins::Not)
     }
 
-    fn spawn_placed_inner(&mut self, mut pl: PlacedElement, body: Option<&mut Body>, init_life: bool) -> Result<String> {
+    /// Places `pl` with the life it is born with (`births`).
+    pub(super) fn spawn_with_life(&mut self, pl: PlacedElement, life: lives::Record) -> Result<String> {
+        self.spawn_placed_inner(pl, None, Begins::With(Box::new(life)))
+    }
+
+    fn spawn_placed_inner(&mut self, mut pl: PlacedElement, body: Option<&mut Body>, begins: Begins) -> Result<String> {
         let _span = info_span!("spawn_placed", id = pl.id).entered();
-        let record = if init_life { self.start_life(&mut pl)? } else { None };
+        let record = match begins {
+            Begins::Anew => self.start_life(&mut pl)?,
+            Begins::With(life) => Some(*life),
+            Begins::Not => None,
+        };
         let compiled = self.spawn_layer_for(pl.clone())?;
         if let Some(record) = record {
             self.history.dormant.remove(&pl.id);
@@ -1978,4 +1994,12 @@ pub(super) fn promoted_bounds(pl: &PlacedElement, mut b: ElementBounds) -> Eleme
         }
     }
     b
+}
+
+/// How the life of what is placed begins: by its module, as that born of another, or not at all (a
+/// piece cut off, whose life `partition` says).
+enum Begins {
+    Anew,
+    With(Box<lives::Record>),
+    Not,
 }

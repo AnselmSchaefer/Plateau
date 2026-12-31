@@ -3,7 +3,7 @@
 //! its mill has cut. By the ids its module gives them, so another version of it goes on from there.
 //! It goes where the thing goes, and is saved with it, a line for each that has any.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use wasmtime::bail;
@@ -29,6 +29,39 @@ pub struct Condition {
     /// What its mill has made dust of, in milligrams.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dust: u64,
+    /// The flame it has taken in without catching (`fire`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat: Option<Heat>,
+    /// It burns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire: Option<Fire>,
+    /// What of it has burnt, in milligrams.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub burnt: u64,
+    /// The tick until which it is wet, doused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wet: u64,
+    /// It is full of water (what douses with it).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub filled: bool,
+}
+
+/// Flame taken in: how many ticks of it, as of the tick `at`; it cools from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Heat {
+    pub taken: u32,
+    pub at: u64,
+}
+
+/// A fire: who set it (what it may spread to is what they might take away), what is left to burn and
+/// how much of that burns each beat, in milligrams.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+    pub by: String,
+    pub left: u64,
+    pub rate: u64,
 }
 
 /// A cut being made: through which element, how much work it takes and has had (joules).
@@ -44,9 +77,31 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
+fn is_false(v: &bool) -> bool {
+    !v
+}
+
 /// The condition of everything that has any, by its element's id.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Conditions(BTreeMap<u32, Condition>);
+#[serde(from = "BTreeMap<u32, Condition>", into = "BTreeMap<u32, Condition>")]
+pub struct Conditions {
+    of: BTreeMap<u32, Condition>,
+    /// Those that burn: an index of `of`.
+    burning: BTreeSet<u32>,
+}
+
+impl From<BTreeMap<u32, Condition>> for Conditions {
+    fn from(of: BTreeMap<u32, Condition>) -> Self {
+        let burning = of.iter().filter(|(_, c)| c.fire.is_some()).map(|(&id, _)| id).collect();
+        Self { of, burning }
+    }
+}
+
+impl From<Conditions> for BTreeMap<u32, Condition> {
+    fn from(c: Conditions) -> Self {
+        c.of
+    }
+}
 
 /// Work done with a part or taken back: the element, the part's id, and how many ticks.
 pub type Worn = (u32, u16, i64);
@@ -56,37 +111,48 @@ impl Conditions {
     const LONGEST: usize = 1024;
 
     pub fn get(&self, id: u32) -> Option<&Condition> {
-        self.0.get(&id)
+        self.of.get(&id)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.of.is_empty()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.0.keys().copied()
+        self.of.keys().copied()
+    }
+
+    /// The ids of what burns, in order.
+    pub fn burning(&self) -> impl Iterator<Item = u32> + '_ {
+        self.burning.iter().copied()
     }
 
     pub(super) fn set(&mut self, id: u32, c: Condition) {
-        if c == Condition::default() {
-            self.0.remove(&id);
+        if c.fire.is_some() {
+            self.burning.insert(id);
         } else {
-            self.0.insert(id, c);
+            self.burning.remove(&id);
+        }
+        if c == Condition::default() {
+            self.of.remove(&id);
+        } else {
+            self.of.insert(id, c);
         }
     }
 
     pub(super) fn take(&mut self, id: u32) -> Option<Condition> {
-        self.0.remove(&id)
+        self.burning.remove(&id);
+        self.of.remove(&id)
     }
 
     pub(super) fn change(&mut self, id: u32, by: impl FnOnce(&mut Condition)) {
-        let mut c = self.0.remove(&id).unwrap_or_default();
+        let mut c = self.of.remove(&id).unwrap_or_default();
         by(&mut c);
         self.set(id, c);
     }
 
     pub(crate) fn write(&self, text: &mut String) {
-        for (id, c) in &self.0 {
+        for (id, c) in &self.of {
             text.push_str(&format!("condition {id} {}\n", serde_json::to_string(c).expect("a finite condition")));
         }
     }
@@ -94,9 +160,10 @@ impl Conditions {
     pub(crate) fn read(&mut self, rest: &str) -> Result<()> {
         let Some((id, json)) = rest.split_once(' ').filter(|(_, json)| json.len() <= Self::LONGEST) else { bail!("bad condition") };
         let c: Condition = serde_json::from_str(json)?;
-        if c.worn.contains_key(&0) || c.worn.len() > crate::Gear::MOST_WEARS || self.0.insert(id.parse()?, c).is_some() {
+        if c.worn.contains_key(&0) || c.worn.len() > crate::Gear::MOST_WEARS || c.fire.as_ref().is_some_and(|f| f.rate == 0) || self.of.contains_key(&id.parse()?) {
             bail!("bad condition of element {id}");
         }
+        self.set(id.parse()?, c);
         Ok(())
     }
 

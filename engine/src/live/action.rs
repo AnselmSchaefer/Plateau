@@ -1770,6 +1770,16 @@ impl World {
 
     /// Takes the element `id` at `at` out of the world for `who`, if they may: kept for undo.
     pub(super) fn take_away(&mut self, who: &str, id: u32, at: [f32; 3]) -> std::result::Result<(), String> {
+        self.may_take_away(who, id, at)?;
+        self.shaken(id);
+        self.unrelate_leaving(id);
+        let removed = self.remove_placed(id).ok_or_else(|| format!("no element #{id} to remove"))?;
+        self.history.push(WorldAction::RemoveElement(removed));
+        Ok(())
+    }
+
+    /// Whether `who` may take the element `id` at `at` out of the world, as it is now.
+    pub(super) fn may_take_away(&mut self, who: &str, id: u32, at: [f32; 3]) -> std::result::Result<(), String> {
         if let Some(why) = self.in_use(id, who) {
             return Err(why);
         }
@@ -1783,10 +1793,6 @@ impl World {
         if let Some(why) = self.buries(super::buried::Change::Lift(id), &[]) {
             return Err(why);
         }
-        self.shaken(id);
-        self.unrelate_leaving(id);
-        let removed = self.remove_placed(id).ok_or_else(|| format!("no element #{id} to remove"))?;
-        self.history.push(WorldAction::RemoveElement(removed));
         Ok(())
     }
 

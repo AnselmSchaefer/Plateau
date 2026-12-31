@@ -74,7 +74,7 @@ fn turns_kind() -> Declaration {
 }
 
 /// Whether the turn of `id`, once every `every` ticks, came in the `ticks` ticks up to `clock`.
-fn beats(id: u32, clock: u64, ticks: u32, every: u32) -> bool {
+pub(super) fn beats(id: u32, clock: u64, ticks: u32, every: u32) -> bool {
     let (every, at) = (u64::from(every), clock + u64::from(id));
     at / every != at.saturating_sub(u64::from(ticks)) / every
 }
@@ -189,7 +189,7 @@ impl World {
 
     /// Whether anything of `Action::Works` is due in the `ticks` ticks that ran.
     pub(super) fn works_due(&self, ticks: u32) -> bool {
-        !self.due_mills(ticks).is_empty() || !self.due_wheels(ticks).is_empty()
+        !self.wakes.bearing.is_empty() || !self.due_fires(ticks).is_empty() || !self.due_mills(ticks).is_empty() || !self.due_wheels(ticks).is_empty()
     }
 
     fn due_mills(&self, ticks: u32) -> Vec<u32> {
@@ -208,7 +208,11 @@ impl World {
     pub(super) fn works(&mut self, ticks: u32) -> Outcome {
         let mut summary = self.summary("");
         summary.said = None;
-        let mut any = false;
+        let mut any = self.bring_up(&mut summary);
+        for id in self.due_fires(ticks) {
+            self.burn_on(id, &mut summary);
+            any = true;
+        }
         for id in self.due_wheels(ticks) {
             let wet = self.wheel_watts(id) > 0.0;
             any |= self.shows_turning(id, Node::Terrain, wet);

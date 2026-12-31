@@ -178,7 +178,7 @@ impl World {
                 Some(self.carry_life(&after, &new, r, r.room, &mut notes)?)
             }
             (Some(r), false) => {
-                if r.value.stock > 0 {
+                if r.value.stock > 0 || !r.bears.is_empty() {
                     let unit = if old.definition.switch.is_some() { " mJ" } else { "" };
                     return Err(format!("{name} still holds {}{unit}, which the new version has no place for", r.value.stock));
                 }
@@ -392,6 +392,8 @@ impl World {
         let words = |e: wasmtime::Error| format!("{e:#}");
         let form = el.definition.form(r.value.form).map_err(words)?;
         let mut value = r.value.clone();
+        // What waits to be brought up is not: it is asked for again, by the version it is then.
+        value.stock += r.bears.iter().map(|b| b.stock + 1).sum::<u64>();
         el.validate_life(pl.seed, &pl.params, &value).map_err(|e| format!("the other version cannot read its state: {e:#}"))?;
         if el.definition.switch.is_none() && value.stock > u64::from(el.definition.stocked) {
             return Err(format!("it still holds {}, and the other version has room for {}", value.stock, el.definition.stocked));
@@ -443,7 +445,7 @@ impl World {
     fn first_life(&mut self, pl: &mut PlacedElement, el: &CompiledElement, shape: &Scene) -> Result<Record, String> {
         let words = |e: wasmtime::Error| format!("{e:#}");
         if !el.definition.staged {
-            return self.new_life(pl, el, el.definition.forms[0].id).map_err(words);
+            return self.new_life(pl, el, el.definition.forms[0].id, None).map_err(words);
         }
         let asked = pl.params[0];
         let mut why = None;
@@ -452,7 +454,7 @@ impl World {
             if !raw_scene(el, pl).is_ok_and(|s| same_solids(shape, &s)) {
                 continue;
             }
-            match self.new_life(pl, el, form.id) {
+            match self.new_life(pl, el, form.id, None) {
                 Ok(record) => return Ok(record),
                 Err(e) => why = why.or(Some(words(e))),
             }
@@ -461,7 +463,7 @@ impl World {
             return Err(why);
         }
         pl.params[0] = asked;
-        self.new_life(pl, el, el.definition.forms[asked as usize].id).map_err(words)
+        self.new_life(pl, el, el.definition.forms[asked as usize].id, None).map_err(words)
     }
 
     /// Why `before` may not become the other shape `after`, if it may not: something was made of
@@ -652,7 +654,7 @@ impl World {
                     Err(why) if was.value.stock > 0 => return Err(keep(why)),
                     Err(_) => {
                         let generation = self.life(id).map_or(was.generation, |r| r.generation).checked_add(1).ok_or_else(|| keep("generation exhausted".into()))?;
-                        self.lives.stage(was.value.clone(), was.kept(), generation, was.refusal, was.immersion).map_err(|e| keep(format!("{e:#}")))?
+                        self.lives.stage(was.value.clone(), was.kept(), generation, was.refusal, was.immersion).map(|r| Record { bears: was.bears.clone(), ..r }).map_err(|e| keep(format!("{e:#}")))?
                     }
                 })
             }

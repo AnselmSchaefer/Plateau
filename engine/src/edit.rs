@@ -1974,7 +1974,7 @@ impl WorldSave {
                 let Some((id, json)) = rest.split_once(' ') else { bail!("invalid life record") };
                 // Even a full state written as decimal bytes fits. Limit the
                 // input before asking serde to allocate a vector.
-                if json.len() > 4 * crate::wasm::life::MOST_STATE + 512 || lives.records.insert(id.parse()?, serde_json::from_str(json)?).is_some() {
+                if json.len() > 4 * crate::wasm::life::MOST_STATE + 1024 || lives.records.insert(id.parse()?, serde_json::from_str(json)?).is_some() {
                     bail!("oversized or duplicate life record");
                 }
             } else if let Some(rest) = line.strip_prefix("mode ") {
@@ -2019,7 +2019,7 @@ impl WorldSave {
                 if rules.cap.replace(RuleBook::parse_cap_line(line, line_no + 1)?).is_some() {
                     bail!("line {}: `cap` written twice", line_no + 1);
                 }
-            } else if line.starts_with("claims ") || line.starts_with("lapse ") || line.starts_with("notice-for ") || line.starts_with("wild ") || line.starts_with("grow ") || line.starts_with("growth-room ") || line.starts_with("claim-cost ") {
+            } else if ["claims ", "lapse ", "notice-for ", "wild ", "grow ", "growth-room ", "births ", "year ", "claim-cost "].iter().any(|kw| line.starts_with(kw)) {
                 rules.parse_count_line(line, line_no + 1)?;
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);

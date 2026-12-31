@@ -267,6 +267,8 @@ impl World {
             return Err(format!("chop failed: {e}"));
         }
 
+        self.share_condition(id, [lower_id, upper_id]);
+
         for (piece, data) in [(lower_id, rest_rel), (upper_id, part_rel)] {
             let rel = match data {
                 Data::Cut(clip) => Relation::derived_from(piece, id, clip),

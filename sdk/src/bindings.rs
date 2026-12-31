@@ -7862,8 +7862,8 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// `stocked`: what one put down by hand has in store to bring up young with (each birth takes
-            /// its share, `birth.stock`): so many and no more come of it, however many generations.
+            /// `stocked`: how many may come of one put down by hand, however many generations: each birth
+            /// takes one out of its parent's store, and what it is given of it (`birth.stock`).
             #[derive(Clone)]
             pub struct Definition {
                 pub forms: _rt::Vec<Form>,
@@ -8057,8 +8057,9 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// A young one of the same module, at a point in the element's own metres: given `stock` of its
-            /// parent's store. The world says whether it may grow there.
+            /// A young one of the same module, asked for at a point in the element's own metres, from where it
+            /// falls to the ground: given `stock` of its parent's store, which is that and one less for it.
+            /// The world says whether it may grow there; if not, the parent has both back.
             #[repr(C)]
             #[derive(Clone, Copy)]
             pub struct Birth {

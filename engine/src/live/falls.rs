@@ -846,7 +846,7 @@ impl World {
     }
 
     /// Distances from `pts` to `node` alone (the terrain, or an element), at most `far`.
-    fn node_distances(&mut self, node: &Node, pts: &[[f32; 3]], size: f32, far: f32) -> Vec<f32> {
+    pub(super) fn node_distances(&mut self, node: &Node, pts: &[[f32; 3]], size: f32, far: f32) -> Vec<f32> {
         let _span = tracing::info_span!("node_distances").entered();
         match node {
             Node::Terrain => self.terrain_field(pts, size).unwrap_or_else(|| vec![far; pts.len()]),

@@ -62,11 +62,20 @@ impl Sample {
 
 /// A young one its parent asks for: its form, where in the parent's own metres, and what it is
 /// given of the parent's store.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Birth {
     pub form: u16,
     pub at: [f32; 3],
     pub stock: u64,
+}
+
+impl Birth {
+    /// What it takes out of its parent's store: one for itself, and what it is given. So no more ever
+    /// come of what is stocked with so many.
+    pub fn takes(&self) -> Option<u64> {
+        self.stock.checked_add(1)
+    }
 }
 
 /// The most young one wake may ask for.
@@ -494,8 +503,8 @@ impl crate::compose::CompiledElement {
         for b in &births {
             self.definition.form(b.form)?;
         }
-        // What the young are given leaves the store with what is spent.
-        let given = births.iter().try_fold(d.long(ret + 40)?, |sum, b| sum.checked_add(b.stock)).ok_or_else(|| format_err!("exhausted"))?;
+        // What the young take leaves the store with what is spent.
+        let given = births.iter().try_fold(d.long(ret + 40)?, |sum, b| sum.checked_add(b.takes()?)).ok_or_else(|| format_err!("exhausted"))?;
         let stock = life.stock.checked_sub(given).ok_or_else(|| format_err!("exhausted"))?;
         let next = guest.read_start(ret, tick, stock)?;
         if let Some(switch) = switch {

@@ -682,8 +682,8 @@ interface types {
     /// turn: every form's whole shape, solid or not, stays inside it. The host fixes the room
     /// at planting, no larger than this and the world's limits, and refuses growth beyond it.
     record mature-size { lo: point, hi: point }
-    /// `stocked`: what one put down by hand has in store to bring up young with (each birth takes
-    /// its share, `birth.stock`): so many and no more come of it, however many generations.
+    /// `stocked`: how many may come of one put down by hand, however many generations: each birth
+    /// takes one out of its parent's store, and what it is given of it (`birth.stock`).
     record definition { forms: list<form>, parameters: list<parameter>, mature: option<mature-size>, stocked: u64 }
     record life { form-id: u16, state: list<u8> }
     record definition-input { seed: u64, params: list<f32> }
@@ -718,8 +718,9 @@ interface types {
         incomplete: bool,
     }
     record start { value: life, wake-at: option<u64> }
-    /// A young one of the same module, at a point in the element's own metres: given `stock` of its
-    /// parent's store. The world says whether it may grow there.
+    /// A young one of the same module, asked for at a point in the element's own metres, from where it
+    /// falls to the ground: given `stock` of its parent's store, which is that and one less for it.
+    /// The world says whether it may grow there; if not, the parent has both back.
     record birth { form-id: u16, at: point, stock: u64 }
     record proposal {
         next: start,

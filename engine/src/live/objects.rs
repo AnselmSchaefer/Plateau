@@ -227,7 +227,7 @@ impl World {
     /// carried along.
     pub(super) fn steer(&mut self, actor: &mut Actor<'_>, forward: f32, turn: f32, dt: f32) -> Outcome {
         let Some(id) = self.piloting.get(actor.id).copied() else { return Outcome::Denied("not paddling anything".into()) };
-        let (Some(pl), Some(phys)) = (self.find(id).cloned(), self.runtime.physics_of(id)) else {
+        let (Some(pl), Some(phys)) = (self.find(id).cloned(), self.physics_of(id)) else {
             self.piloting.remove(actor.id);
             return Outcome::Denied("nothing to paddle".into());
         };

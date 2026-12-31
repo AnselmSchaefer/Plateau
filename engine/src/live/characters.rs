@@ -232,7 +232,7 @@ impl World {
             notes.push(format!("dropped {what} (too heavy for {name})"));
         }
         if let Some(boat_id) = self.piloting.get(actor.id).copied()
-            && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.runtime.physics_of(boat_id))
+            && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.physics_of(boat_id))
         {
             let rider_kg = mass + self.carried_pack_kg(actor.id);
             if let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, rider_kg) {

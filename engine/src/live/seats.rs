@@ -328,7 +328,7 @@ impl World {
             return Outcome::Denied(format!("{name} would sink under you"));
         }
         if self.floating.contains_key(&id)
-            && let Some(phys) = self.runtime.physics_of(id)
+            && let Some(phys) = self.physics_of(id)
             && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, load)
         {
             return Outcome::Denied(format!("{name} would sink under you"));
@@ -608,7 +608,7 @@ impl World {
         let speed = forward * tf.scale;
         let rides = self.seat_of(actor.id).is_some_and(|(e, _)| e == id) || self.work_of(actor.id).is_some_and(|(e, _)| e == id);
         if self.floating.contains_key(&id)
-            && let Some(phys) = self.runtime.physics_of(id)
+            && let Some(phys) = self.physics_of(id)
         {
             let load = self.aboard_kg(id, Some((actor.id, actor.body.size)));
             let (new_tf, buoy) = match step_floating_move(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0) {

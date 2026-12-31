@@ -11,7 +11,8 @@
 //! come to the work the step takes, the step is done, exactly as it is when it is asked for by
 //! itself (`Action::BuildStep`). Elsewhere a shovel digs nothing.
 //!
-//! **A saw cuts** what it meets, as `Action::Cut` does.
+//! **A saw cuts** what it meets, as `Action::Cut` does. **A flame** held to a thing heats it until it
+//! burns, and what is dipped in water douses one (`fire`).
 
 use super::action::{Action, Actor, Outcome, Refused};
 use super::projects::Change;
@@ -156,6 +157,14 @@ impl World {
             (Deed::Saw, _) => {
                 let Some(id) = self.scene_element_at(stroke.hit, actor.body.size) else { return Outcome::Denied("a saw cuts what stands or lies there, not the ground".into()) };
                 self.cut(actor, id, stroke.hit, stroke.dir, crate::Tool::Saw, Some(stroke.material))
+            }
+            (Deed::Kindle, _) => match self.scene_element_at(stroke.hit, actor.body.size) {
+                Some(id) => self.kindle(actor.id, id, stroke.rest),
+                None => Outcome::Denied(format!("{} does not burn", stroke.material.name())),
+            },
+            (Deed::Douse, _) => {
+                let id = self.scene_element_at(stroke.hit, actor.body.size);
+                self.douse(stroke.piece, id, stroke.material)
             }
             _ => Outcome::Denied(format!("there is nothing to {} here", stroke.deed.verb())),
         }
