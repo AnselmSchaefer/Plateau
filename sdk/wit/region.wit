@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.16.0;
+package plateau:region@0.17.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -286,6 +286,145 @@ interface types {
         buttons: u32,
     }
 
+    /// What an edge does to what it is put to (ISLAND_PLAN.md, I5): the engine's own ways of
+    /// working its materials, no others. What it can work follows from them, as from the engine's
+    /// tools: earth is dug, stone picked, wood sawn.
+    enum deed {
+        /// Digs earth: soil, grass, sand, mud and moss.
+        dig,
+        /// Breaks stone, and digs earth.
+        pick,
+        /// Saws wood.
+        saw,
+        /// Sets light to what burns.
+        kindle,
+        /// Puts a fire out.
+        douse,
+    }
+
+    /// Where a hand holds an element. Ids (here and below) are of the author's choosing, not 0, each
+    /// once among its own sort, and stay the same from one version of the element to the next: what
+    /// a player holds, what is worn and what is fitted is known by them.
+    record grip {
+        id: u16,
+        name: string,
+        /// The middle of where the hand closes, in the element's own metres; the way its handle runs
+        /// there, out of the hand's thumb side; and the way its front looks, across the handle.
+        at: point,
+        along: point,
+        front: point,
+        /// How thick the handle is there (metres): a hand closes about what is no thicker than it
+        /// opens.
+        thick: f32,
+    }
+
+    /// A part of an element that wears. `lasts` is how much work it does before it is worn out, in
+    /// ticks (1/60 s) of its edge in what is as soft as earth; harder things wear it as much faster.
+    /// A part no edge of the element wears, a handle, is worn by every stroke made with it. The engine
+    /// keeps how worn each is, and holds `lasts` to what its material bears.
+    record wear { id: u16, name: string, lasts: u32 }
+
+    /// An edge an element works with, while a hand has hold of it or of what it is fitted to.
+    record tool-edge {
+        id: u16,
+        name: string,
+        does: deed,
+        /// Where it meets what it works, on a solid of the element's as hard as the deed asks.
+        at: point,
+        /// How long one stroke takes until the next (ticks, 15 to 600).
+        rest: u32,
+        /// The part it wears (`wear.id`).
+        wears: u16,
+    }
+
+    /// A place another element is fitted in: a blade in a handle, an engine in a car, a wheel on an
+    /// axle. What is fitted is one thing with this, wherever it goes, until it is taken off.
+    record socket {
+        id: u16,
+        name: string,
+        /// What is fitted there: a name its author and others' share (`tool-head/1`). A plug that
+        /// `fits` the same, as wide, goes in.
+        takes: string,
+        /// Its middle; the way out of it; and the way the front of what is in it looks.
+        at: point,
+        along: point,
+        front: point,
+        width: f32,
+        /// The heaviest thing it bears (kg).
+        heaviest: f32,
+        /// The parts of this element (one bit each, as `part.drives`) an engine fitted here drives.
+        drives: u32,
+        /// What is in it from the start: this same module, placed with this first param, and its
+        /// other params as this has them.
+        filled: option<f32>,
+    }
+
+    /// How an element is fitted into another's socket.
+    record plug {
+        id: u16,
+        fits: string,
+        /// Its middle; the way into the socket; and the way its front looks.
+        at: point,
+        along: point,
+        front: point,
+        width: f32,
+    }
+
+    /// The end of a shaft that turns, or is turned by, another's: two ends in one line within a hand
+    /// of one another are coupled.
+    record shaft {
+        id: u16,
+        name: string,
+        at: point,
+        /// The way out of the element along it.
+        along: point,
+        /// Whether it turns another's (from its `wheel` or `engine`), or is turned by it.
+        gives: bool,
+    }
+
+    /// A wheel water turns: blades `area` square metres in all in the stream at once, `radius` out
+    /// from an axle at `at` along `axle`. How fast the water goes is the world's to say.
+    record water-wheel { at: point, axle: point, radius: f32, area: f32 }
+
+    /// An engine that burns what it holds: at most `watts`, `holds` kilojoules, `starts` of them
+    /// from the start. Fitted in a socket it turns what that `drives`.
+    record engine { watts: f32, holds: u32, starts: u32 }
+
+    /// A blade a shaft drives through what lies on a bed: what is wood there is cut into pieces
+    /// `length` long, one after the other. What it cuts, how long that takes and what is lost to
+    /// the blade is the engine's to say.
+    record mill {
+        id: u16,
+        name: string,
+        /// The shaft that drives it (`shaft.id`), or 0: the engine fitted or built in.
+        shaft: u16,
+        /// The bed: what lies within this box is worked.
+        low: point,
+        high: point,
+        /// Where the blade cuts, and across what (what lies there is moved this way, piece by
+        /// piece).
+        blade: point,
+        along: point,
+        /// How wide its cut is, how long the pieces are (metres), and the most power it takes.
+        kerf: f32,
+        length: f32,
+        watts: f32,
+    }
+
+    /// What an element is to work with, wear, fit and drive (ISLAND_PLAN.md, I5): at most 4 grips, 8
+    /// wears, 4 edges, 8 sockets, 4 plugs, 4 shafts and 2 mills.
+    record gear {
+        grips: list<grip>,
+        wears: list<wear>,
+        edges: list<tool-edge>,
+        sockets: list<socket>,
+        plugs: list<plug>,
+        shafts: list<shaft>,
+        mills: list<mill>,
+        wheel: option<water-wheel>,
+        engine: option<engine>,
+    }
+
     /// What kind of part an element is made of (WORLD_PLAN.md, phase N). No rule is written about
     /// cars or boats: each part pushes only in the medium it is in, and what the element can and
     /// cannot do follows.
@@ -525,7 +664,11 @@ interface types {
         unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
         exhausted, occupied, forbidden, over-budget, trapped,
     }
-    enum fact { supported, wet, occupied }
+    /// What a probe asks at its point. The first three are so or not (`observation.value`); the
+    /// rest are measured (`observation.reading`), and only when the element wakes: how far the year
+    /// is gone (0 to 1), how much daylight falls there (0 to 1), how warm it is (degrees), how damp
+    /// the ground is (0 to 1), and how many others of its kind live within eight metres.
+    enum fact { supported, wet, occupied, season, light, warmth, damp, kin }
     record probe { id: u16, at: point, need: fact, required: bool }
     record subscriptions { use-item: bool, immersion: bool, support: bool, attach: bool, detach: bool }
     record form {
@@ -539,7 +682,9 @@ interface types {
     /// turn: every form's whole shape, solid or not, stays inside it. The host fixes the room
     /// at planting, no larger than this and the world's limits, and refuses growth beyond it.
     record mature-size { lo: point, hi: point }
-    record definition { forms: list<form>, parameters: list<parameter>, mature: option<mature-size> }
+    /// `stocked`: how many may come of one put down by hand, however many generations: each birth
+    /// takes one out of its parent's store, and what it is given of it (`birth.stock`).
+    record definition { forms: list<form>, parameters: list<parameter>, mature: option<mature-size>, stocked: u64 }
     record life { form-id: u16, state: list<u8> }
     record definition-input { seed: u64, params: list<f32> }
     record anchor { id: u16, at: point, part-id: option<u16> }
@@ -563,7 +708,7 @@ interface types {
         attach(u16),
         detach(u16),
     }
-    record observation { probe-id: u16, value: option<bool> }
+    record observation { probe-id: u16, value: option<bool>, reading: option<f32> }
     record context {
         tick: u64,
         last-commit: u64,
@@ -573,6 +718,9 @@ interface types {
         incomplete: bool,
     }
     record start { value: life, wake-at: option<u64> }
+    /// A young one of the same module, asked for at a point in the element's own metres, from where it
+    /// falls to the ground: given `stock` of its parent's store, which is that and one less for it.
+    /// The world says whether it may grow there; if not, the parent has both back.
     record birth { form-id: u16, at: point, stock: u64 }
     record proposal {
         next: start,
@@ -622,7 +770,7 @@ interface host {
 }
 
 world region {
-    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part, relation-kind};
+    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part, relation-kind, gear};
 
     import host;
 
@@ -674,6 +822,10 @@ world region {
     /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
     /// the module is loaded.
     export declares: func() -> list<relation-kind>;
+
+    /// What it is to work with, wear, fit and drive (ISLAND_PLAN.md, I5). Asked once for each
+    /// placement (it may depend on its params).
+    export gear: func() -> gear;
 
     /// What it takes away from what it is placed on (WORLD_PLAN.md, phase S): at each point, in
     /// order, how far it is to the space it opens (negative inside it), as `sample` answers

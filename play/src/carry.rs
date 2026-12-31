@@ -10,13 +10,18 @@
 //! - **`R` / `T`**: rotate placement yaw (-15° / +15°)
 //! - **Mouse wheel** or **`[` / `]`**: tilt pitch (-10° / +10°) to bridge uneven banks or make ramps
 //! - **`RMB` or `X`**: cancel carry and return object to where it was picked up
+//!
+//! What is held by its grip and has an edge (ISLAND_PLAN.md, I5) is worked with first: **`LMB`** makes
+//! a stroke, held down one after another, and **`G`** takes it in both hands to be set down as above
+//! (`RMB` goes back to working). **`Shift+G`** fits what is in the hand to what is aimed at, or that to
+//! it, or takes the last piece off; with an empty hand it takes a single piece off what it is fitted in.
 
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use plateau_engine::compose::{PlacementTransform, euler_quat, quat_rotate};
 use plateau_engine::cut::{ObjectPhysics, placement_pos_for_aim};
-use plateau_engine::live::World;
+use plateau_engine::live::{Hold, World};
 
 use crate::surface::SurfaceMaterial;
 
@@ -52,6 +57,34 @@ pub struct CarriedItem {
     pub asked: Option<(PlacementTransform, Instant)>,
     /// How it is drawn, if there is anything to draw.
     pub posed: Option<crate::scene::Posed>,
+    /// What is fastened to it, as it is drawn.
+    pub with: Vec<u32>,
+    /// By which hand and which grip it is held, and whether it is being worked with.
+    pub hold: Option<Hold>,
+    pub working: bool,
+}
+
+/// A handle in the hand at `middle`, running `along` out of its thumb side, its front `front`.
+pub type Grasp = (Vec3, Vec3, Vec3);
+
+/// Where the element `id`, held so by the hand at `grasp` in the renderer, is drawn, `scale` of the
+/// renderer's to a metre.
+pub fn in_grasp(world: &World, id: u32, hold: Hold, grasp: Grasp, scale: f32) -> Option<Transform> {
+    let (middle, along, front) = grasp;
+    let tf = world.in_hand(id, hold, ([0.0; 3], along.to_array(), front.to_array()))?;
+    Some(Transform { translation: middle + Vec3::from_array(tf.pos) * scale, rotation: Quat::from_array(tf.rot).normalize(), scale: Vec3::splat(tf.scale * scale) })
+}
+
+/// Where the hand is drawn from one's own eyes, `through` a stroke: low at the right, what it holds
+/// pointing ahead; drawn back, then down.
+fn before_the_eyes(cam: Quat, hand: Hold, through: Option<f32>) -> Grasp {
+    let side = if hand.hand == 2 { -1.0 } else { 1.0 };
+    let t = through.unwrap_or(1.0);
+    let swing = if t < 0.25 { t / 0.25 } else if t < 0.45 { 1.0 - 2.0 * (t - 0.25) / 0.2 } else { -1.0 + (t - 0.45) / 0.55 };
+    let tilt = Quat::from_rotation_x(-0.12 + 0.35 * swing);
+    let at = Vec3::new(0.30 * side, -0.34 + 0.05 * swing, -0.42 - 0.14 * (-swing).max(0.0));
+    let turned = cam * Quat::from_rotation_y(0.10 * side) * tilt;
+    (cam * at, turned * Vec3::NEG_Z, turned * (Vec3::X * side))
 }
 
 impl CarriedItem {
@@ -95,6 +128,8 @@ pub struct CarryState {
     pub held: Option<CarriedItem>,
     /// One end of a tie in hand (`3`, phase O): the element, and where on it it was taken.
     pub tying: Option<(u32, [f32; 3])>,
+    /// The last stroke with what is in the hand was made: held down, the button makes the next.
+    pub striking: bool,
 }
 
 impl CarryState {
@@ -146,10 +181,14 @@ pub fn spawn_visuals(
 
 /// Positions the in-hand carried mesh and the 1:1 translucent landing ghost each frame.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn sync_visuals(
     mut carry: ResMut<CarryState>,
     mut meshes: ResMut<Assets<Mesh>>,
     player: Res<crate::Player>,
+    world: NonSend<crate::Live>,
+    sculpt: Res<crate::sculpt::Sculpt>,
+    figures: Res<crate::figure::Figures>,
     mut assets: ResMut<CarryAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut held_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), (With<HeldVisual>, Without<CarryGhost>)>,
@@ -200,9 +239,21 @@ pub fn sync_visuals(
     held_tf.rotation = q_rot;
     held_tf.scale = Vec3::splat(hand_scale);
     held_vis.set_if_neq(Visibility::Visible);
+    // Held by its grip, it is in the hand as large as it is.
+    if let (Some(hold), Some(held)) = (item.hold.filter(|_| item.working), world.0.held_by(&sculpt.player_id)) {
+        let grasp = if player.third {
+            figures.own_grasp()
+        } else {
+            let (at, along, front) = before_the_eyes(cam_rot, hold, world.0.stroke_of(&sculpt.player_id));
+            Some((player.eye_drawn() + at, along, front))
+        };
+        if let Some(tf) = grasp.and_then(|g| in_grasp(&world.0, held.id, hold, g, draw_scale as f32)) {
+            *held_tf = tf;
+        }
+    }
 
     // 2. Full 1:1 translucent landing ghost at aimed world point.
-    if let Some(aim) = item.aim {
+    if let Some(aim) = item.aim.filter(|_| !item.working) {
         if ghost_mesh.0 != mesh {
             ghost_mesh.0 = mesh;
         }

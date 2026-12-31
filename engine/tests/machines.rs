@@ -488,24 +488,31 @@ fn driven_from(name: &str, ids: &[u32], drives: usize) -> (World, Vec<Vec<f32>>)
 /// solid about the boat's points too. Driven on, they come apart.
 #[test]
 fn the_rowboat_and_the_amphibious_car_come_apart() {
-    use plateau_engine::{graph::Node, laws};
+    use plateau_engine::graph::Node;
     let mut world = open(WorldSave::load(&kept("boat-car.plateau")).unwrap());
-    assert_eq!(laws::body_penetrations(&mut world).collect::<Vec<_>>(), [(1, 0.06959641, Some(Node::Element(4)))]);
+    assert_eq!(plateau_engine::laws::body_penetrations(&mut world).collect::<Vec<_>>(), [(1, 0.06959641, Some(Node::Element(4)))]);
     let (mut world, depths) = driven_from("boat-car.plateau", &[1, 4], 40);
     for (k, d) in depths.iter().enumerate().skip(1) {
         assert!(d[0] <= depths[0][0] && d[1] <= depths[0][1], "drive {k}: {d:?}, from {:?}", depths[0]);
     }
-    assert_eq!(laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
+    assert_eq!(plateau_engine::laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
 }
 
-/// The quadcopter 8 cm into a stone ledge (I0), where it went a little deeper each step. Put there,
-/// it goes no deeper; it is not yet freed (I5).
+/// The quadcopter 8 cm into a stone ledge (I0), where it went a little deeper each step. Put there, it
+/// goes no deeper and comes out: with someone at its stick it flies off, with no one it comes to rest
+/// within the tolerance (I5).
 #[test]
-fn the_quadcopter_goes_no_deeper_into_terrain() {
-    let (_, depths) = driven_from("copter.plateau", &[6], 40);
-    assert!((depths[0][0] - 0.07947185).abs() < 1e-6, "{:?}", depths[0]);
-    for (k, d) in depths.iter().enumerate().skip(1) {
-        assert!(d[0] <= depths[0][0], "drive {k}: {d:?}, from {:?}", depths[0]);
+fn the_quadcopter_comes_out_of_the_ledge() {
+    for axes in [Some([1.0, 0.0, 0.0]), None] {
+        let at = open(WorldSave::load(&kept("copter.plateau")).unwrap()).find(6).unwrap().pos;
+        let (mut world, went) = worked_from("copter.plateau", 6, axes, 480);
+        assert!((went[0].1 - 0.0785).abs() < 0.003, "{:?}", went[0]);
+        for (k, w) in went.iter().enumerate().skip(1) {
+            assert!(w.1 <= went[0].1 + 2e-3, "{axes:?}, tick {k}: {w:?}, from {:?}", went[0]);
+        }
+        let end = went.last().unwrap();
+        assert!(axes.is_none() || apart(at, end.0) > 5.0, "from {at:?} to {end:?} in eight seconds");
+        assert_eq!(plateau_engine::laws::body_penetrations(&mut world).count(), 0, "{axes:?}: {end:?}");
     }
 }
 
@@ -587,6 +594,38 @@ fn a_car_that_rams_a_rowboat_can_always_back_off() {
         let back = work_on(&mut world, car, Some([-1.0, 0.0, 0.0]), 480);
         let (at, end) = (on.last().unwrap().0, back.last().unwrap().0);
         assert!(apart(at, end) > 0.5, "yaw {yaw}, {off} m off: from {at:?} to {end:?} in eight seconds of reverse");
+    }
+}
+
+/// A car carved by a stroke of the terrain's tools is solid by its cells, and another's points are asked
+/// of them as of its meshes: the rowboat's bow stays out of it (I5).
+#[test]
+fn a_carved_car_keeps_a_rowboat_out() {
+    use plateau_engine::live::Actor;
+    let mut save = WorldSave::load(&kept("car-under-boat.plateau")).unwrap();
+    save.elements.clear();
+    save.relations.clear();
+    save.bodies.clear();
+    for off in [0.0, 0.5] {
+        let mut world = open(save.clone());
+        let mut body = Body::of_size(PERSON);
+        body.feet = [10.0, 0.0, 10.0];
+        let mut act = |world: &mut World, act: Action| match world.apply_settled(Actor { id: "local", body: &mut body }, act) {
+            plateau_engine::live::Outcome::Done(step) => step,
+            out => panic!("{out:?}"),
+        };
+        let boat = act(&mut world, place("boat", [22.0, -0.3, 36.0], 0.3)).added[0];
+        let b = world.find(boat).unwrap().pos;
+        let car = act(&mut world, place("amphibian", [b[0] - off, -0.3, b[2] + 3.4], 0.0)).added[0];
+        let c = world.find(car).unwrap().pos;
+        let hit = plateau_engine::body::look(&mut world.combined(), [c[0], c[1] + 3.0, c[2]].map(f64::from), [0.0, -1.0, 0.0], PERSON, 5.0).unwrap().unwrap().map(|x| x as f32);
+        let edit = Edit::carve(Shape::Sphere { radius: 0.08 }, hit, 0.02, None, PERSON);
+        act(&mut world, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Terrain { aimed: Some(car) } });
+        assert!(world.find(car).unwrap().is_promoted(), "carved at {hit:?}");
+        for axes in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]] {
+            work_on(&mut world, car, Some(axes), 360);
+            assert_eq!(plateau_engine::laws::body_penetrations(&mut world).count(), 0, "{off} m off, {axes:?}");
+        }
     }
 }
 

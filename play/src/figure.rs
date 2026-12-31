@@ -30,6 +30,7 @@ use plateau_engine::body::Body;
 use plateau_engine::live::{ActiveCharacter, World};
 
 use crate::beside::{self, Talk};
+use crate::carry::Grasp;
 use crate::scene::{SceneVisuals, Shift};
 use crate::sculpt::Sculpt;
 use crate::shared::Trails;
@@ -86,7 +87,7 @@ pub fn pace_near_tiny(world: &crate::shared::Held, me: &Body) -> f32 {
 /// How wide the ring is, in pixels.
 const MARK_WIDE: f32 = 22.0;
 
-/// Custom procedural character mesh (`plateau:character@0.2.0`) shown in place of `Figure` when
+/// Custom procedural character mesh (`plateau:character@0.3.0`) shown in place of `Figure` when
 /// the player adopts a character via `Action::Become`. Its mesh parts hang from `CustomJoint`
 /// child entities, turned every frame by the same pose as the figure's `Bone`s.
 #[derive(Component)]
@@ -275,6 +276,8 @@ struct Figured {
     head: Vec3,
     /// Where it holds what it carries, which way it is turned, and how tall it is drawn.
     arms: (Vec3, Quat, f32),
+    /// Where the hand is that holds something by its grip.
+    grasp: Option<Grasp>,
 }
 
 /// Every figure there is.
@@ -299,6 +302,16 @@ impl Figures {
     pub fn arms_of(&self, who: &str) -> Option<(Vec3, Quat, f32)> {
         self.others.get(who).map(|f| f.arms)
     }
+
+    /// Where the hand is another holds something with by its grip.
+    pub fn grasp_of(&self, who: &str) -> Option<Grasp> {
+        self.others.get(who)?.grasp
+    }
+
+    /// The same of the player's own figure.
+    pub fn own_grasp(&self) -> Option<Grasp> {
+        self.own.grasp
+    }
 }
 
 impl Parts {
@@ -319,7 +332,7 @@ impl Parts {
         commands
             .spawn((WorldAssetRoot(self.figure.clone()), Dressed { of, shirt }, Transform::from_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, ChildOf(root)))
             .observe(dress);
-        Figured { of, entities: vec![root, custom], custom, gait: Gait::default(), mesh: CustomCharacterMesh::default(), head: Vec3::ZERO, arms: (Vec3::ZERO, Quat::IDENTITY, DRAWN_AS) }
+        Figured { of, entities: vec![root, custom], custom, gait: Gait::default(), mesh: CustomCharacterMesh::default(), head: Vec3::ZERO, arms: (Vec3::ZERO, Quat::IDENTITY, DRAWN_AS), grasp: None }
     }
 }
 
@@ -481,7 +494,13 @@ impl Figured {
         let h = b.size;
         let g = &self.gait;
         let build = self.mesh.build.as_ref().unwrap_or(&PERSON);
-        let pose = pose::pose(build, &g.motion);
+        let mut pose = pose::pose(build, &g.motion);
+        // What it holds by a grip it holds before it, and moves the arm as it works with it.
+        let with = world.held_by(seen.who).and_then(|h| h.hold).filter(|_| world.seat_of(seen.who).is_none());
+        let with = with.and_then(|hold| world.hands_of(seen.who, b.size).into_iter().find(|x| x.id == hold.hand));
+        if let Some(hand) = &with {
+            pose::holding(&mut pose, hand.limb as usize, world.stroke_of(seen.who));
+        }
 
         // Where: the body's feet (or the seat) from where the world is drawn about, in the renderer's
         // units, the player's own figure always a person's height.
@@ -499,8 +518,19 @@ impl Figured {
         self.head = at + leaning * (Vec3::Y * DRAWN_AS * size * 1.12);
         let (turned, tall) = (leaning * Quat::from_rotation_y(g.facing), DRAWN_AS * size);
         self.arms = (at + turned * (Vec3::new(0.0, 0.62, -0.36) * tall), turned, tall);
+        let rotation = turned * quat(pose::turn(CharJoint::Root, &pose));
+        self.grasp = with.map(|hand| {
+            // The built-in figure's as in a body as tall as it is made.
+            let (rig, hand, height) = match world.active_character(seen.who) {
+                Some(c) => (c.spec.body.rig(), hand, c.spec.body.height),
+                None => (pose::person_rig(), plateau_engine::character::Hand::standard(DRAWN_AS)[usize::from(hand.id == 2)], DRAWN_AS),
+            };
+            let (middle, along, front) = pose::hand(&rig, &pose, &hand);
+            let per = size * DRAWN_AS / height.max(1e-4);
+            (at + rotation * (Vec3::from_array(middle) * per), rotation * Vec3::from_array(along), rotation * Vec3::from_array(front))
+        });
         let leg_roll = if self.mesh.build.is_none() { g.motion.person_leg_roll(&pose) } else { [0.0; 2] };
-        Stands { at, rotation: turned * quat(pose::turn(CharJoint::Root, &pose)), size, pose, leg_roll }
+        Stands { at, rotation, size, pose, leg_roll }
     }
 
     /// The made character's parts, built again whenever who it is of becomes another (or is held to

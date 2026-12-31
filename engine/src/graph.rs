@@ -21,7 +21,7 @@
 //!
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
-//! `rel <kind> <from> <to> [data]` lines in `plateau-world 16`, where `3` is element 3, `terrain`
+//! `rel <kind> <from> <to> [data]` lines in `plateau-world 17`, where `3` is element 3, `terrain`
 //! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
 //! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 
@@ -248,6 +248,8 @@ pub const MOST_DECLARED_AN_END: usize = 16;
 pub const MOST_DECLARED: usize = 4096;
 /// The namespace of the kinds a world's rule book declares.
 pub const WORLD_NAMESPACE: &str = "world";
+/// Whose the kinds are that the engine declares itself (`live::fitted`): no module's.
+pub const ENGINE_NAMESPACE: &str = "engine";
 
 /// A declared kind's name, `module/name`: lower-case letters, digits, `_` and `-` on each side of
 /// one `/`. Kept inline, so a `Kind` stays a plain value.
@@ -278,6 +280,9 @@ impl KindName {
     pub fn declared_by(namespace: &str, name: &str) -> std::result::Result<KindName, String> {
         if Kind::is_engine_name(name) {
             return Err(format!("`{name}` is a relation only the engine writes"));
+        }
+        if namespace == ENGINE_NAMESPACE {
+            return Err(format!("`{namespace}/` is the engine's own: a module called so declares nothing"));
         }
         if name.contains('/') {
             return Err(format!("`{name}` names another's relation: a kind is declared by its bare name, `{namespace}/` put before it"));

@@ -9,7 +9,7 @@ plan is `WORLD_PLAN.md`.
 
 | Crate | What it is | Knows of |
 |---|---|---|
-| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), what it offers a character (`Seat`, `Control`), what it is made of (`Part`, `drive`), `Character` (`plateau:character@0.2.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
+| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), what it offers a character (`Seat`, `Control`), what it is made of (`Part`, `drive`), `Character` (`plateau:character@0.3.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
 | `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, player-made characters (`character`), the laws, pictures, and the live world (`live::World`) | The SDK's interfaces (`sdk/wit/region.wit`, `sdk/wit-character/character.wit`), never Bevy |
 | `net/` (`plateau-net`) | A shared world over a network: `plateau-server`, which keeps one, a player's side of it (`client::Online`), and `plateau-bot`, a player no one plays | The engine, never Bevy |
 | `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown; its own world, or a server's (`shared`) | The engine, `plateau-net` |
@@ -61,7 +61,7 @@ plan is `WORLD_PLAN.md`.
   still drawn from its own triangles, not by the terrain's chunks (which leave it out,
   `ComposedLog::without_promoted`): `carved` keeps every triangle away from the carves as made and
   dual-contours only the carved surface, sharp-rimmed, in bark and fresh-cut tints.
-- **What is fastened to what** (`fastened`, `plateau:region@0.16.0`): an element's solids that do not
+- **What is fastened to what** (`fastened`, `plateau:region@0.17.0`): an element's solids that do not
   move are its **body**; every other part of it (moss, leaves, trim, a door's leaf) says at which point
   inside a solid it is fastened, and whether it is stiff, hangs or is moved. A part goes whole with the
   piece that keeps its point, and is gone where that is carved away. What the script moves is a solid
@@ -184,6 +184,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   A switched light uses the same transition for a wake and a player press. The
   engine checks the switch in the live scene and validates the debit, deadline
   and local light before committing. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
+- **Young and what a wake is told** (`live::births`, `live::senses`; I5): a proposal's births wait in
+  their parent's record and are brought up at most four a tick, oldest first, or refused and given back.
+  Season, light, warmth, damp and kin are read at the wake from what the world keeps, and never saved.
+- **What things are to work with** (`gear`, `live::hands`, `live::fitted`, `live::tools`; I5,
+  [how it works together](docs/ISLAND_ECOSYSTEM.md)): an element says its grips, wears, edges, sockets,
+  plugs, shafts, wheel, engine and mills. A fitted piece is a mount of the engine's own kind
+  (`engine/fitted`), so holding, falling, cutting and riding have one rule for all that is fastened.
+  `Use` is one stroke of an edge; on the ground it is labour at a step of the holder's own design.
+- **What goes by itself** (`live::works`, `live::fire`; I5): saws, fires and births are one action of the
+  clock's, `Works`, logged only when something came of it and no one's to undo. What a thing has been
+  through (worn, burnt, wet, its fuel, a cut half made) is its `Condition`, saved apart from its placement.
 - **Building by a design** (`blueprint`, `live::projects`; I1, I4; the [house trial](docs/ISLAND_HOUSE.md)).
   A blueprint is data: steps in whole millimetres from an origin (survey, dig, put down, place, fit,
   build another by its hash) and what must be so at the end. `blueprint::estimate` builds it on a copy
@@ -197,7 +208,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   plan out for another design of the same building: what differs, and what rests on it, is taken down,
   and the rest stays as done. `ghost::of` makes the shapes of a design to be seen before any of it is
   built. A receipt joins its operation's undo entry. Spent costs and what is held
-  follow from the completed prefix. A placement's receipt names its element ID, and the live graph
+  follow from the completed prefix. Where material is counted, the plan's timber and stone are taken out
+  of the owner's pack as they are put to it (`World::supplied`), and what is not spent goes back. A placement's receipt names its element ID, and the live graph
   records the actual connections. `blueprint::capture` goes the other way: what a player built by hand in
   a box of the world, as a design without who or where they were. `make/src/design.rs` has a model draw
   one up for a site, first roughly for the player to agree to, then exactly, and otherwise in their words;
@@ -351,7 +363,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 16`: clock and wake sequence (`clock`), durable element records with when each life and its form began, a growing body's room and when it was paused (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order, `el-part` for a stroke on a part its script moves), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), how long each has played (`played`), the plots players hold, for a while or for good (`stake`), and where each player last stood (`stood`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 17`: clock and wake sequence (`clock`), durable element records with when each life and its form began, a growing body's room and when it was paused (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order, `el-part` for a stroke on a part its script moves), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), how long each has played (`played`), the plots players hold, for a while or for good (`stake`), and where each player last stood (`stood`) | `edit::WorldSave`, `modules` |
 | Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |
@@ -391,7 +403,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | World's clock | The fixed rate the world runs scripts at (`TICK_HZ`), at most `TICKS_PER_FRAME` a frame; their time is the world's | `World::tick`, `World::clock` |
 | Gives way | What a moving solid passes through rather than stops at: water, leaves | `live::moves::gives_way` |
 | Ride | A rider carried by one mover over consecutive moves, told by the inspector as one history | `inspect::history::rides` |
-| Character | A player-made `.wasm` module (`plateau:character@0.2.0`) returning bounded body (a jointed mesh), capabilities, and abilities; adopted through `Action::Become` and left through `Action::Unbecome`, held to the `CapabilityCaps` of the tile its body stands in, saved with its SHA-256 hash | `engine::character`, `live::characters` |
+| Character | A player-made `.wasm` module (`plateau:character@0.3.0`) returning bounded body (a jointed mesh), capabilities, and abilities; adopted through `Action::Become` and left through `Action::Unbecome`, held to the `CapabilityCaps` of the tile its body stands in, saved with its SHA-256 hash | `engine::character`, `live::characters` |
 | Affordances, seat, control | What an element offers a character (`plateau:region@0.4.0`): seats it fits and controls it works (axes, buttons, from a seat or a handle); matched by `Sit`, `Work`, `Leave`, kept as `seated_in` / `works`; a worked element asks to be moved (`propel`) and jolts who sits in it (`jolt`) | `engine::live::seats`, `Affordances` |
 | Pose, sheet | How a figure holds itself from moment to moment (each joint's turn as it stands, walks, runs, jumps, sits), shared by `play` and the character sheet drawn on the CPU (`plateau look-character`) | `engine::pose`, `engine::gait`, `engine::look` |
 | Part, medium | What an element is made of that moves it (`plateau:region@0.5.0`'s `part`: a wheel, hull, paddle, propeller, wing, rotor, sail, leg, jet, or a motor driving others), each pushing only in the medium it is in: air, water, cloud (a solid is no medium) | `vehicle`, `PartSpec`, `vehicle::Medium` |

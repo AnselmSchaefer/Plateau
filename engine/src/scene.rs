@@ -1266,6 +1266,17 @@ impl SceneWorld {
         Some((t, n.map(|c| toward * c / long), material))
     }
 
+    /// Whether anything seen here but the element `but` is in the way of a ray from `origin` along `dir`
+    /// (a unit long), nearer than `far`: solid or not, leaves too.
+    pub fn shades(&self, origin: [f32; 3], dir: [f32; 3], far: f32, but: u32) -> bool {
+        self.solid_static.values().chain(self.placed_static.values()).flatten().chain(self.dynamic.values()).any(|live| {
+            live.owner != but
+                && live.visible
+                && ray_aabb(origin, dir, live.world_lo, live.world_hi, far).is_some()
+                && self.bounds.get(&live.owner).and_then(|v| v.get(live.instance.mesh as usize)).is_some_and(|b| b.raycast_local(world_to_local(origin, &live.instance), world_dir_to_local(dir, &live.instance), far).is_some())
+        })
+    }
+
     /// Returns the `placement_id` of the solid placed element directly supporting a player's `feet`
     /// (if any), for platform riding and piloting floating boats/logs.
     pub fn standing_on_placed(&self, feet: [f64; 3], size: f32) -> Option<u32> {

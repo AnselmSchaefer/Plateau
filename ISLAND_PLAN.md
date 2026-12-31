@@ -18,11 +18,12 @@ before calling the architecture complete.
 
 ## Where it stands and what comes next (agreed with the user, 2026-12-30)
 
-I0 to I4 are in `main`. I5 is built and was never merged: branch `island-i5`, pull request #55, open since
-2026-12-25. The hand test of I0 to I4 and its fixes came in between ([fix plan](docs/FIX_PLAN.md)). The order from here:
+I0 to I4 are in `main`. I5 is built anew on `island-i5-anew` (2026-12-31); the first trial of it (branch `island-i5`, pull
+request #55) is set aside. The hand test of I0 to I4 and its fixes came in between ([fix plan](docs/FIX_PLAN.md)). The order from here:
 
 1. Group 9 of the fix plan (sawing), done 2026-12-31. It mends how things are cut apart, and I5 builds on that.
-2. [Bring in I5](#i5--an-ecosystem-of-independently-authored-objects), then the user tries it by hand.
+2. [I5](#i5--an-ecosystem-of-independently-authored-objects), then the user tries it by hand. Fire, and materials that
+   players bring, are [a session of their own](docs/EVOLVING_PROPERTIES.md).
 3. Groups 10 to 13 of the fix plan.
 4. Talk with the user about the ideas from the hand test ([fix plan, "Afterwards"](docs/FIX_PLAN.md#afterwards)) and
    write what follows here anew.
@@ -673,7 +674,8 @@ returned modules pinned. Neither fix changes a contract or the save format.
 ran in the release player. Clock lines had moved the camera to the origin.
 After the [viewer fix](play/src/replay.rs) the last view stayed beside the
 split bench. The green door appeared above all three treads. The pack still
-held 38.7 tonnes of excavated soil. Cover hauling and storage in I5.
+held 38.7 tonnes of excavated soil. (Since I5 what no one could carry lies where it was
+dug, still theirs, and does not weigh on them.)
 
 **Local checks.** All 69 non-player workspace targets completed across resumed
 runs (550 passed, four ignored). The release player passed 23 tests. The
@@ -1318,7 +1320,7 @@ recording changed: the vehicles end near where they did, the copter on its
 ledge instead of ploughing down it. The two isolated I0 poses are kept as
 probes. Driven on, the boat and car never go deeper and come apart within
 tolerance (`the_rowboat_and_the_amphibious_car_come_apart`). The copter goes
-no deeper (`the_quadcopter_goes_no_deeper_into_terrain`) but stays lodged
+no deeper (since I5 `the_quadcopter_comes_out_of_the_ledge`) but stays lodged
 7.5 cm into a thin stone slab, whose middle any way out crosses.
 `a_carved_house_rises_on_the_deck_with_its_window` now reads *growth space
 occupied* while the tiny stands on the deck, and the deck rests on no one.
@@ -1327,10 +1329,9 @@ ignored. Engine and net Clippy passed with warnings denied. No contract,
 module or save format changed. Interactive play and other machines remain
 unconfirmed.
 
-Open. A lodged body is not freed (I5). The reverse check covers mesh
-vehicles; a carved vehicle's own solid is its cells, so other vehicles'
-points are not yet asked of it. Non-vehicle elements are kept out of
-vehicles only by the vehicle's own points, as the law asks.
+Closed by I5: a lodged body is freed, and a carved vehicle's own solid, its
+cells, is asked about other vehicles' points too. Open: non-vehicle elements
+are kept out of vehicles only by the vehicle's own points, as the law asks.
 
 **Preservation follow-up, 2026-12-20.** The original room trial checked
 the stairs in its test driver. Without that check the live project issued
@@ -1739,7 +1740,8 @@ Surprises and limits:
   too weakly to be seen by day. The estimate now tells the first two before anything is built. The
   third was the viewer's, and is mended for every lamp.
 - Work and supplies are the project's own account. They are not paid from what a player carries and take
-  no time in the world. Hauling, tools and salvage are I5.
+  no time in the world. (Since I5 a shovel in a hand does take it, and where material is counted the
+  timber and stone come out of the pack.)
 - In a shared world nothing is built by a design from the window yet.
 - Ann is the test's player, moved by a script. Nobody at a keyboard has built with it yet.
 - A design cannot be stretched. It has no named dimensions to change in the preview, only its place,
@@ -1786,51 +1788,41 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 
 ### I5 · An ecosystem of independently authored objects
 
-**Built, not merged (as of 2026-12-30).** It is on `island-i5` (pull request #55, head `203279f`), with its own account
-of what was done in this section and in `docs/ISLAND_WORKS.md` there. Its checks passed on 2026-12-25. Nobody has played it.
-The boxes below are ticked when it is in `main`.
-
-**To bring it in**, after group 9 and before group 10, as a piece of work of its own:
-
-- A trial merge onto `c1b897d` (2026-12-30) has 131 files in conflict. About 40 are source or text, most of all
-  `live/action.rs`, `vehicles.rs`, `history.rs`, `projects.rs`, `edit.rs` and the SDK's bindings. The rest are built modules
-  and recordings: take neither side, build and record them again.
-- Both sides call their contract `plateau:region@0.16.0`, and they differ. The branch writes `plateau-world 15`, `main` 16.
-  So the merged contract and save format each need a new number, with everything that goes with that
-  ([contract and save changes](#contract-and-save-changes)).
-- What is fitted, held or coupled on the branch and what is mounted in `main` (G96: falls with what it is fastened to,
-  comes off when that is cut) are to be one rule, not two. Likewise what floats, burns or weighs with parts on it.
-- Things are built by a design that the AI draws up and the player approves ([how](docs/BUILD_BY_DESIGN.md)). A held
-  shovel, pick or machine digs only for a step of a design; its free stroke (`Use` with a dig) is refused with that reason. The
-  exit tests that dig freely are changed to dig for a step. The hand saw's straight cut stays, as `K` does.
-- Then a list for the user to try it by hand, from `MANUAL_CHECKS.md` on the branch.
+**Built, 2026-12-31,** anew from `main` and without the first trial of it. [How it works, how to try it and
+where each test is](docs/ISLAND_ECOSYSTEM.md). Things are built by a design the AI draws up and the player
+approves ([how](docs/BUILD_BY_DESIGN.md)), so a held shovel digs the steps of a design and never freely.
 
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
 
-- [ ] Have different creators extend the plain character and decorative shovel
+- [x] Have different creators extend the plain character and decorative shovel
   through the I0 sequence. Implement hand attachment, tool and material data,
   and validated use. Show the held item in first and third person. Repeat with
   a different compatible tool without changing the character.
-- [ ] Close any vehicle-specific overlap cases from I0.
-- [ ] Refine a car into an assembly with a removable engine. Test drive,
+- [x] Close any vehicle-specific overlap cases from I0.
+- [x] Refine a car into an assembly with a removable engine. Test drive,
   detachment and compatible replacement. Check that the old engine's mass
   and fuel appear exactly once and that an incompatible swap leaves it intact.
-- [ ] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
+- [x] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
   shovel and a player-made machine. Compare creative and survival costs.
   Exhaust the timber supply, replenish it and finish without redoing work.
+  (With the small house of the garden. The one on the seed 1 hill is for the hand test.)
 - [ ] Add heat exposure, material consumption, extinguishing and damage policy.
-  Then add environmental inputs needed for seasonal growth, decay and pollination.
+  (**Parked by the user, 2026-12-31**, for a session of its own:
+  [what is open](docs/ISLAND_ECOSYSTEM.md#fire-parked). What is there is a stand-in.)
+- [x] Then add environmental inputs needed for seasonal growth, decay and pollination.
   Define the source, units, sampling frequency and replay data for each.
-- [ ] Add limited reproduction within the same module. Validate a birth against
+  (Growth and pollination use them. Nothing decays: no element may take itself away.)
+- [x] Add limited reproduction within the same module. Validate a birth against
   the parent's resources, target site, owner, population cap and rule book. Make
   natural reproduction opt-in in shared worlds. Recheck on ownership changes.
-- [ ] Run a grove where every generation seeds the next. Race two families for
+- [x] Run a grove where every generation seeds the next. Race two families for
   the last space on a tile. Cut, transfer and reload at the limit. Verify the
   same winner, remaining capacity and paused descendants on a late joiner.
-- [ ] Have different creators make a tree, cart and processing machine using only
+- [x] Have different creators make a tree, cart and processing machine using only
   the shared documentation. First move a log on the cart. Then demonstrate a
   waterwheel driving the machine to turn timber into smaller useful pieces.
+  (The creators are separate files of one session, held to the guides. No one outside has made one yet.)
 
 **Exit tests.** Upgrade a held, worn shovel to separate handle and blade wear.
 The same hand keeps its grip through reload. Remove the blade and verify that
@@ -1840,6 +1832,9 @@ A tile boundary stops unauthorised damage and births. Two seeds competing for on
 site produce the same winner on every replica. Process an unusual log without
 checking its module name. Disconnect power and show the machine stops. Account
 for consumed and produced material, including waste.
+
+**Passed by script, 2026-12-31**, not yet by hand. The dry and the wet log pass with the stand-in for fire.
+[Where each is shown](docs/ISLAND_ECOSYSTEM.md#where-each-exit-test-is-shown).
 
 ### I6 · Optional Blender workflow
 
@@ -1863,6 +1858,11 @@ with the same pinned tools produces the same module hash.
 **Changed (2026-12-30).** Before anything is shared: older entries must stay loadable when the engine changes
 ([contract and save changes](#contract-and-save-changes)). The standards for categories of things belong here (idea I5 in
 [HAND_FINDINGS.md](docs/HAND_FINDINGS.md)), after they are talked through with the user.
+
+**Decided by the user (2026-12-31):** anyone may add things of their own to a world, by a basic contract, one of each and without
+effect on what is in the Gallery. In the Gallery a stricter contract holds, materials are defined there, and everything a world begins
+with comes from it ([own things and the catalogue](docs/EVOLVING_PROPERTIES.md#own-things-and-the-catalogue)).
+Players who neither program nor own a thing can find what is odd about it and refine it, in the game ([how, proposed](docs/REFINING_BY_PLAYERS.md)).
 
 Depends on I4. Require I5 for the full ecological demonstration. Build on
 `plateau-net`, the existing sequencer and the rights tests. Keep discovery,
@@ -1960,7 +1960,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-The engine gives `plateau:region@0.16.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and reads `plateau-world 16`. While the single-contract rule applies, replace
+The engine gives `plateau:region@0.17.0`, `plateau:character@0.3.0`, `plateau:blueprint@1` and reads `plateau-world 17`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

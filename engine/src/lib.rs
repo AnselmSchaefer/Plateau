@@ -32,6 +32,7 @@ pub mod ghost;
 pub mod hanging;
 pub mod hull;
 pub mod gait;
+pub mod gear;
 pub mod pose;
 pub mod look;
 pub mod lost;
@@ -71,6 +72,7 @@ pub use character::{
 pub use compose::{CompiledElement, Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, SdfSource};
 pub use cut::{CarryDecision, ClipPlane, ObjectPhysics, check_carry, check_carry_with_load, check_carry_with_strength};
 pub use edit::{Edit, EditLog, Edited, Op, SavedBody, SavedCharacter, SavedTile, Shape, WorldSave};
+pub use gear::{Deed, Gear};
 pub use fit::{CavityFit, RimFit, SiteRegion, cavity_fit, fit_check, fit_transform, ground_fit};
 pub use mesh_sdf::MeshSdf;
 pub use modules::{ModuleCheck, ModuleRead, SavedModule};
@@ -143,6 +145,10 @@ pub trait Region {
     /// What it is made of that moves it (`Parts`): asked once.
     fn parts(&mut self) -> Result<Parts> {
         Ok(Parts::default())
+    }
+    /// What it is to work with, wear, fit and drive (`Gear`, ISLAND_PLAN.md I5): asked once.
+    fn gear(&mut self) -> Result<Gear> {
+        Ok(Gear::default())
     }
     /// What an element takes away from what it is placed on (WORLD_PLAN.md
     /// phase S): fills `out` with how far each of `points` is from the space it opens (negative
@@ -220,6 +226,10 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).parts()
     }
 
+    fn gear(&mut self) -> Result<Gear> {
+        (**self).gear()
+    }
+
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
         (**self).opens(points, size, out)
     }
@@ -275,6 +285,10 @@ impl<R: Region + ?Sized> Region for Box<R> {
 
     fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
+    }
+
+    fn gear(&mut self) -> Result<Gear> {
+        (**self).gear()
     }
 
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {

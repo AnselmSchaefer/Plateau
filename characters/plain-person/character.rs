@@ -110,6 +110,14 @@ impl Character for PlainPerson {
         Capabilities { walk: 0.8 * h, run: 2.4 * h, swim: 0.6 * h, jump: 0.35 * h, strength: 1400.0 * r * r * r, reach: 3.0 * h, grip: 0.0 }
     }
 
+    fn hands(&self) -> Vec<Hand> {
+        let s = self.height / PERSON;
+        // The right one first: it takes a tool that either could.
+        [(1, 1, 1.0f32), (2, 0, -1.0)]
+            .map(|(id, limb, side)| Hand::new(id, limb, [0.23 * side * s, 0.748 * s, -0.034 * s], [0.0, 0.0, -1.0], [side, 0.0, 0.0], 0.045 * s, 5e+00 * s * s * s))
+            .into()
+    }
+
     fn abilities(&self) -> Vec<Ability> {
         Vec::new()
     }

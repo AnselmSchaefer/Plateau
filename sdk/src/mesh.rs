@@ -360,12 +360,21 @@ impl MeshBuilder {
     }
 
     /// Extrudes a closed convex/star 2D `(x, z)` polygon vertically from `y0` to `y1` — great for
-    /// planks, steps, stone slabs, roofs, and architectural trim.
+    /// planks, steps, stone slabs, roofs, and architectural trim. Its corners may go round either way.
     pub fn extrude(&mut self, poly: &[(f32, f32)], y0: f32, y1: f32, material: Material) -> &mut Self {
         let n = poly.len();
         if n < 3 {
             return self;
         }
+        // Its sides face out the way its corners go round: the other way, they are gone round backwards.
+        let round: f32 = (0..n).map(|i| poly[i].0 * poly[(i + 1) % n].1 - poly[(i + 1) % n].0 * poly[i].1).sum();
+        let turned: Vec<(f32, f32)>;
+        let poly = if round < 0.0 {
+            turned = poly.iter().rev().copied().collect();
+            &turned
+        } else {
+            poly
+        };
         let (mut cx, mut cz) = (0.0, 0.0);
         for &(x, z) in poly {
             cx += x;

@@ -12,7 +12,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
-use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, Error, Gear, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +173,10 @@ impl Wasm {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let gear = match (instance.get_typed_func(&mut store, "gear"), instance.get_typed_func(&mut store, "cabi_post_gear")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         let declares = match (instance.get_typed_func(&mut store, "declares"), instance.get_typed_func(&mut store, "cabi_post_declares")) {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
@@ -196,6 +200,7 @@ impl Wasm {
             affordances,
             control,
             parts,
+            gear,
             declares,
             opens,
             store,
@@ -432,6 +437,7 @@ pub struct Wasm {
     affordances: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    gear: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     /// What it opens (`opens`): none for a module that does not give it.
     #[allow(clippy::type_complexity)]
@@ -1022,6 +1028,19 @@ impl Region for Wasm {
         Ok(out)
     }
 
+    fn gear(&mut self) -> Result<Gear> {
+        let Some((call, post)) = self.gear.clone() else {
+            return Ok(Gear::default());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let gear = read_gear(Bytes(self.memory.data(&self.store)), ret)?;
+        post.call(&mut self.store, ret)?;
+        let parts = self.parts()?;
+        gear.check(&parts)?;
+        Ok(gear)
+    }
+
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         let Some((call, post)) = self.scatter.clone() else {
             return Ok(Vec::new());
@@ -1047,6 +1066,78 @@ impl Region for Wasm {
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
+}
+
+/// A `gear` record at `at`: seven lists of 8 bytes, its wheel and its engine. Its numbers and names
+/// are checked by `Gear::check`.
+fn read_gear(d: Bytes<'_>, at: u32) -> Result<Gear> {
+    use crate::gear::*;
+    d.slice(at, 1, 108)?;
+    // Each list: at most `most` rows of `size` bytes, each row's place given to `read`.
+    fn rows<T>(d: Bytes<'_>, at: u32, most: usize, size: usize, read: impl Fn(u32) -> Result<T>) -> Result<Vec<T>> {
+        let (ptr, n) = (d.u32(at)?, d.u32(at + 4)? as usize);
+        if n > most {
+            return Err(format_err!("the element's gear lists {n} of what it may have {most} of"));
+        }
+        d.slice(ptr, n, size)?;
+        (0..n as u32).map(|k| read(ptr + k * size as u32)).collect()
+    }
+    let id = |at: u32| -> Result<u16> { Ok(d.u32(at)? as u16) };
+    let pt = |at: u32| -> Result<[f32; 3]> { Ok([d.f32(at)?, d.f32(at + 4)?, d.f32(at + 8)?]) };
+    let flag = |at: u32| -> Result<bool> {
+        match d.slice(at, 1, 1)?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            v => Err(format_err!("the element's gear says {v} where it is yes or no")),
+        }
+    };
+    Ok(Gear {
+        grips: rows(d, at, Gear::MOST_GRIPS, 52, |b| {
+            Ok(Grip { id: id(b)?, name: d.name(b + 4)?, at: pt(b + 12)?, along: pt(b + 24)?, front: pt(b + 36)?, thick: d.f32(b + 48)? })
+        })?,
+        wears: rows(d, at + 8, Gear::MOST_WEARS, 16, |b| Ok(Wear { id: id(b)?, name: d.name(b + 4)?, lasts: d.u32(b + 12)? }))?,
+        edges: rows(d, at + 16, Gear::MOST_EDGES, 36, |b| {
+            let does = d.slice(b + 12, 1, 1)?[0];
+            let does = Deed::from_number(does).ok_or_else(|| format_err!("an edge does {does}, which is not one of the engine's deeds"))?;
+            Ok(ToolEdge { id: id(b)?, name: d.name(b + 4)?, does, at: pt(b + 16)?, rest: d.u32(b + 28)?, wears: id(b + 32)?, of: Material::Cloud })
+        })?,
+        sockets: rows(d, at + 24, Gear::MOST_SOCKETS, 76, |b| {
+            Ok(Socket {
+                id: id(b)?,
+                name: d.name(b + 4)?,
+                takes: d.name(b + 12)?,
+                at: pt(b + 20)?,
+                along: pt(b + 32)?,
+                front: pt(b + 44)?,
+                width: d.f32(b + 56)?,
+                heaviest: d.f32(b + 60)?,
+                drives: d.u32(b + 64)?,
+                filled: flag(b + 68)?.then(|| d.f32(b + 72)).transpose()?,
+            })
+        })?,
+        plugs: rows(d, at + 32, Gear::MOST_PLUGS, 52, |b| {
+            Ok(Plug { id: id(b)?, fits: d.name(b + 4)?, at: pt(b + 12)?, along: pt(b + 24)?, front: pt(b + 36)?, width: d.f32(b + 48)? })
+        })?,
+        shafts: rows(d, at + 40, Gear::MOST_SHAFTS, 40, |b| {
+            Ok(Shaft { id: id(b)?, name: d.name(b + 4)?, at: pt(b + 12)?, along: pt(b + 24)?, gives: flag(b + 36)? })
+        })?,
+        mills: rows(d, at + 48, Gear::MOST_MILLS, 76, |b| {
+            Ok(Mill {
+                id: id(b)?,
+                name: d.name(b + 4)?,
+                shaft: id(b + 12)?,
+                low: pt(b + 16)?,
+                high: pt(b + 28)?,
+                blade: pt(b + 40)?,
+                along: pt(b + 52)?,
+                kerf: d.f32(b + 64)?,
+                length: d.f32(b + 68)?,
+                watts: d.f32(b + 72)?,
+            })
+        })?,
+        wheel: flag(at + 56)?.then(|| Ok::<_, Error>(WaterWheel { at: pt(at + 60)?, axle: pt(at + 72)?, radius: d.f32(at + 84)?, area: d.f32(at + 88)? })).transpose()?,
+        engine: flag(at + 92)?.then(|| Ok::<_, Error>(Engine { watts: d.f32(at + 96)?, holds: d.u32(at + 100)?, starts: d.u32(at + 104)? })).transpose()?,
+    })
 }
 
 /// An `affordances` record at `at`: its seats (8 bytes), its controls (8), then its climbs (8),

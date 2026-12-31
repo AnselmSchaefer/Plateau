@@ -80,7 +80,7 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
 - Answer `Some` at every point or `None` at every point, whatever the params.
 - What it opens must be within its bounds, as everything it answers is.
 
-## What is fastened to what (`plateau:region@0.16.0` on; required)
+## What is fastened to what (`plateau:region@0.17.0` on; required)
 
 Players saw, carve, fell and carry what you make, and only you know what of it hangs on what. The
 solids that do not move are your element's **body** and say nothing. **Every mesh that is not solid,
@@ -261,6 +261,67 @@ The high end must be above the low end, the run at most 16 m long, the reach abo
 [hanging rope](../elements/hanging-rope/element.rs) ends level with the deck it hooks over, so a
 tiny at the top steps across onto it. Size it for the bodies it can bear: that rope is for the
 tiny only, and a person standing beside it finds no hold.
+
+## Tools, sockets, shafts and engines: `gear` (`plateau:region@0.17.0` on; optional)
+
+A thing says what of it is held, what works, what wears, what is fitted in it and what drives it; the
+engine does the holding, the digging, the wearing and the driving, with whatever anyone else made that
+says the same. Leave `gear` out of anything that is only to be looked at or carried.
+
+```rust
+const FITS: &str = "tool-head/1";
+fn gear(&self) -> Gear {
+    let (up, on, back) = (point(0.0, 1.0, 0.0), point(0.0, 0.0, -1.0), point(0.0, 0.0, 1.0));
+    if self.blade { // params()[0] is 1: the blade alone, its tang at the origin
+        return Gear {
+            wears: vec![Wear::new(2, "blade", 60_000)],
+            edges: vec![ToolEdge::new(1, "blade", Deed::Dig, point(0.0, 0.026, -0.285), 30, 2)],
+            plugs: vec![Plug::new(1, FITS, point(0.0, 0.026, 0.0), back, up, 0.034)],
+            ..Gear::default()
+        };
+    }
+    Gear {
+        grips: vec![Grip::new(1, "handle", point(0.0, 0.026, -0.10), on, point(1.0, 0.0, 0.0), 0.034)],
+        wears: vec![Wear::new(1, "handle", 200_000)],
+        sockets: vec![Socket::new(1, "socket", FITS, point(0.0, 0.026, -0.52), on, up, 0.034, 3.0).filled(1.0)],
+        ..Gear::default()
+    }
+}
+```
+
+- **Ids are not 0, each once among its own sort, and kept from one version to the next.** By them a
+  player's hold, the wear and what is fitted are still there after an upgrade; a version that drops one
+  that is in use is refused where it would lose it.
+- **`Grip`**: where a hand closes, which way the handle runs out of the thumb side, which way its front
+  looks, how thick it is. A person's hand closes about 4.5 cm and holds 5 kg by a grip; a thing with
+  no grip is carried and works nothing.
+- **`ToolEdge`**: `Deed::Dig` (soil, grass, sand, mud, moss), `Pick` (stone too), `Saw` (wood), `Kindle`
+  (sets fire to what burns), `Douse` (puts a fire out). It lies on a solid of the element's hard
+  enough for it. `rest` is the ticks one stroke takes, 15 to 600. A shovel digs only where a design
+  of its holder's has something to dig.
+- **`Wear`**: `lasts` in ticks of work in what is as soft as earth; harder things wear it as much
+  faster, and the engine holds it to what its material bears. One no edge wears, a handle, is worn by
+  every stroke.
+- **`Socket` and `Plug`** fit when `takes` is `fits`, letter for letter, and the widths agree. What is
+  fitted is one thing with its host until it is taken off: carried, driven, burnt and weighed as it.
+  `.filled(p)` puts one of this same module in from the start, made with `p` as its first param.
+  `.drives(&[..])` names the parts an engine there turns: they have no other motor, so without it the
+  car rolls and does not drive.
+- **`Engine { watts, holds, starts }`**, in kilojoules: wood gives 16 MJ a kilogram, and players put it
+  in by hand. **`WaterWheel`** gives what the stream it hangs in gives it: none in still water.
+- **`Shaft::giving` and `Shaft::taking`** are coupled when their ends stand in one line within a hand of
+  one another, whoever made either. **`Mill`** saws whatever wood lies on its bed into pieces and
+  makes dust; give it the shaft it is driven by.
+
+See [the shovel](../elements/shovel/element.rs), [the motor car](../elements/motor-car/element.rs),
+[the water wheel](../elements/water-wheel/element.rs), [the saw bench](../elements/saw-bench/element.rs) and
+[the torch](../elements/torch/element.rs).
+
+### Fire
+
+You do nothing for a thing to burn: what is of wood, leaves, grass or moss does, whoever made it, the
+sooner the thinner it is, and never while it is wet. It is lighter as it burns and gone when it is burnt.
+A flame that is only drawn (a lamp's) sets nothing alight.
 
 ## What moves it: parts (optional; vehicles, boats, aircraft)
 
@@ -463,8 +524,8 @@ and restores the deadline without calling `initial`.
 
 For timer-only behaviour use a fixed `scene`, no subscriptions, zero spend and no
 commands. The world discards the guest after building the scene. Both this
-path and the switched light below require no births and
-`revise_body: false`. For ordinary scripts using `tick`, `interact` or
+path and the switched light below require no births,
+`stocked: 0` and `revise_body: false`. For ordinary scripts using `tick`, `interact` or
 `control`, leave `lifecycle` at its default.
 
 If a wake traps or the world refuses the proposal, the host keeps the last
@@ -498,6 +559,40 @@ limits. It sees solid terrain, area solids, other placements and players.
 Scene and player bounds are conservative, so a clear point can flag as
 occupied near an irregular shape. An immersion subscription still requires
 one wet probe alone.
+
+### Season, light, warmth, damp and kin
+
+These are measured, and only as the element wakes: `sample.reading` holds the number and
+`sample.value` is `None`.
+
+| `need` | what `reading` is |
+|---|---|
+| `Fact::Season` | how much of the year is gone, 0 to 1, from the first day of spring: summer begins at 0.25. A year is four hours of play unless the world says otherwise. |
+| `Fact::Light` | how much of the open sky is seen from the point, 0 to 1 |
+| `Fact::Warmth` | degrees: about 22 in high summer and -2 in the depth of winter at the height of nought, less higher up, more by a fire |
+| `Fact::Damp` | 1 at water, 0 four metres from any |
+| `Fact::Kin` | how many others from the same module live within eight metres |
+
+Every hour of the day is alike: there is no night. Nothing tells you when one changes, so wake now and
+then to look, as seldom as what you do with it lets you: a plant once a minute is plenty.
+
+### Young of its own
+
+A living element may ask for others of its own module: `births: vec![Birth { form_id, at, stock }]`, at
+most four a wake, `at` in its own metres and within 24 m of it. Each falls straight down from there and
+is born where it comes to lie if that is ground, it has room, its parent's owner might plant it there and
+the tile takes more. `form_id` is the form it begins in, and it gets the parent's own parameters but for `body
+revision`, which is that form's.
+
+`Definition.stocked` is how many may ever come of one put down by hand, whatever comes of its young: each
+birth takes one out of `now.stock`, and `stock` of it on top for young of its own. Share it out and stop
+waking when it is empty. A birth the world refuses is not lost: what it took is back in `now.stock` at
+the next wake. `stocked: 0` for whatever has none, which is nearly everything.
+
+A world of one player lets 64 to a tile live of what brings up young; a shared one lets none be born
+until its rule book says how many (`births 12`). Do not count on it. See
+[the foxglove](../elements/foxglove/element.rs): it flowers where it is light and warm, and casts seed only
+where another stands near.
 
 ### Growing a rooted element (I2 trial)
 
@@ -563,8 +658,7 @@ wide to one side, or 18 cm (the oak's, 17 cm to each side, at -0.19), at every s
 slope its underside shows and nobody small meets its wood; `check-element` asks that
 (`foot in the ground`). New wood may grow into the solid ground under the body, never
 into a tunnel there, into ground beside or above it, or into anyone or anything else.
-Use static instances, no lights, switches, parts, seats, controls, commands
-or births. Holds to climb by are allowed: give each one's two anchors in
+Use static instances, no lights, switches, parts, seats, controls or commands. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
 high ends exactly at those anchors (a trunk's low end at its foot in the ground, to be
 taken from downhill too), and offer the same holds from
@@ -714,9 +808,11 @@ Answer with one ```` ```json ```` block:
   forms the request is about; the element may have more. Do not list a growing body's
   `body revision`, though a test may give it.
 - **`cannot`**: everything asked for that nothing here does. Never leave it out quietly, and never
-  write a test that only seems to show it. There is no heat or fire, no weather, seasons or decay, no
-  sound, no harm to players and no tool in a hand. An element takes or pours no water once it is
-  placed, makes no other elements, and knows others only by the relations it declares.
+  write a test that only seems to show it. There is no weather, no night and no
+  decay, no sound and no harm to players. Nothing that lives dies by itself. A tool does one of the
+  five deeds of `gear` and no other. An element takes or pours no water once it is placed, makes no
+  other elements but young of its own, and knows others only by the relations it declares and by what
+  it is fitted to.
 - **`tests`**: as in the next section. Every form is come to in at least one, of these or of what it
   is made from. Show the difference a rule makes: the same element where it holds and where it does not, for as long. Leave room in
   every number for a shape you have not drawn yet.

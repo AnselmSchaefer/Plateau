@@ -10,7 +10,9 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `POC_PLAN.md`: the proof of concept, Steps 0–10.
 - [Island plan](ISLAND_PLAN.md), [the houses in the hill](docs/ISLAND_HOUSE.md) (a staircase built by
   hand, the house Claude designed about it, and how both are built again without a model) and
-  [willows from words](docs/ISLAND_WILLOW.md) (three trees Claude wrote, what had to be mended, and a grove of them).
+  [willows from words](docs/ISLAND_WILLOW.md) (three trees Claude wrote, what had to be mended, and a grove of them),
+  and [things by different people that work together](docs/ISLAND_ECOSYSTEM.md) (tools in hands, engines, a saw a
+  stream drives, fire, flowers that seed themselves).
 - `POC_FINDINGS.md`: Step 10 summary — answers to the two PoC questions, full numbers, and next-stage architecture.
 - `AGENTS.md`: core architectural invariants (Hybrid Layer Ownership, strict WASM sandboxing, bit-exact determinism).
 - `docs/architecture.html` / `docs/architecture.png`: system architecture overview.
@@ -51,6 +53,10 @@ physical objects across scales, and walk seamlessly from one area to the next.
   If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
   `Shift+0` pauses what lives, yours or on your land, and lets it go on.
   Holding something that grows (`P`), you see the most it may ever grow to as a box, and what limits it.
+  A tool in your hand works with the left button: a shovel digs the steps of your own design, a saw cuts
+  wood, a torch sets fire and a pail puts it out. `Shift+G` fits one thing to another (a blade in a
+  handle, an engine in a car) or takes it off, and `Shift+K` puts wood into an engine or a loose thing
+  into your pack. [What works together](docs/ISLAND_ECOSYSTEM.md).
   `F2` builds by a design ([how things are built](docs/BUILD_BY_DESIGN.md)), first what you are building
   already, then what you asked for, something new, and what the Gallery has (`Tab`: the next). It is
   seen see-through where it is to stand, its steps listed beside it (`Up` and `Down` choose one).

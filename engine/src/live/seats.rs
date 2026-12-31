@@ -328,7 +328,7 @@ impl World {
             return Outcome::Denied(format!("{name} would sink under you"));
         }
         if self.floating.contains_key(&id)
-            && let Some(phys) = self.runtime.physics_of(id)
+            && let Some(phys) = self.physics_of(id)
             && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, load)
         {
             return Outcome::Denied(format!("{name} would sink under you"));
@@ -384,6 +384,20 @@ impl World {
                 _ => None,
             })
             .collect()
+    }
+
+    /// What weighs on the body `id` besides itself: who sits in it (`aboard_at`), and what is fastened
+    /// to it, each piece where its middle is.
+    pub(super) fn load_at(&self, id: u32, actor: Option<(&str, f32)>) -> Vec<(f32, [f32; 3])> {
+        let mut load = self.aboard_at(id, actor);
+        let along = self.goes_along(id);
+        if let Some(on) = self.find(id).filter(|_| !along.is_empty()).map(|p| p.transform()) {
+            load.extend(along.into_iter().filter_map(|e| {
+                let (at, phys) = (self.find(e)?.transform(), self.physics_of(e)?);
+                Some((phys.world_mass_kg, on.world_to_local_point(at.local_to_world_point(phys.local_center))))
+            }));
+        }
+        load
     }
 
     /// `Leave`: the actor gets up from their seat (and stops working what they work), standing
@@ -594,7 +608,7 @@ impl World {
         let speed = forward * tf.scale;
         let rides = self.seat_of(actor.id).is_some_and(|(e, _)| e == id) || self.work_of(actor.id).is_some_and(|(e, _)| e == id);
         if self.floating.contains_key(&id)
-            && let Some(phys) = self.runtime.physics_of(id)
+            && let Some(phys) = self.physics_of(id)
         {
             let load = self.aboard_kg(id, Some((actor.id, actor.body.size)));
             let (new_tf, buoy) = match step_floating_move(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0) {

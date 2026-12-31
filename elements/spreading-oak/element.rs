@@ -143,6 +143,7 @@ impl Lifecycle for Oak {
             // Every seed's crown: a bough's tip up to 1.8 m out and its leaves 1.35 m beyond, the
             // crown's top 1.4 m over the tallest trunk.
             mature: Some(MatureSize { lo: point(-3.2, -0.3, -3.2), hi: point(3.2, 6.65, 3.2) }),
+            stocked: 0,
         }
     }
     fn initial(&self, _: DefinitionInput, _: u16, now: Context) -> Result<Start, Failure> {

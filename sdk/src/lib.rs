@@ -35,6 +35,7 @@ pub mod character;
 #[allow(clippy::all, dead_code, unused_imports, unused_unsafe)]
 #[rustfmt::skip]
 pub mod character_bindings;
+pub mod gear;
 pub mod land;
 pub mod mesh;
 pub mod life;
@@ -47,6 +48,7 @@ pub use bindings::plateau::region::types::{
     Affordances, Answer, Borders, Cardinality, Climb, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, Light, Material,
     MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex, WayKind,
 };
+pub use gear::{Deed, Engine, Gear, Grip, Mill, Plug, Shaft, Socket, ToolEdge, WaterWheel, Wear};
 pub use land::{Channel, Land, RiversAt, Way, WaysAt, land};
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -138,6 +140,12 @@ pub trait Area: 'static {
     /// The kinds of relation it declares (`RelationKind`; WORLD_PLAN.md phase O). Asked once. An area's are not used.
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
+    }
+    /// What it is to work with, wear, fit and drive (`Gear`; ISLAND_PLAN.md I5): grips a hand holds,
+    /// edges that work, parts that wear, sockets and plugs, shafts, mills. Asked once for each
+    /// placement, after `new` (its `params` known). An area's is not used.
+    fn gear(&self) -> Gear {
+        Gear::default()
     }
     /// What it takes away from what it is placed on, an element's (`Element::opens`;
     /// WORLD_PLAN.md phase S). An area's is not asked.
@@ -246,6 +254,12 @@ pub trait Element: 'static {
     /// module is loaded. What it is in now: `relations()`.
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
+    }
+    /// What it is to work with, wear, fit and drive (`Gear`; ISLAND_PLAN.md I5): grips a hand holds,
+    /// edges that work, parts that wear, sockets and plugs, shafts, mills. Asked once for each
+    /// placement, after `new` (its `params` known).
+    fn gear(&self) -> Gear {
+        Gear::default()
     }
     /// What it takes away from what it is placed on (WORLD_PLAN.md phase S): how far `at` is from the space it opens, negative inside, as `sample` answers distances;
     /// `None` if it opens nothing and only adds (every element but a lake's, a river's, a pit's).
@@ -588,6 +602,9 @@ macro_rules! element {
             fn declares(&self) -> ::std::vec::Vec<$crate::RelationKind> {
                 <$ty as $crate::Element>::declares(&self.0)
             }
+            fn gear(&self) -> $crate::Gear {
+                <$ty as $crate::Element>::gear(&self.0)
+            }
             fn opens(&self, at: $crate::Point, view: &$crate::View) -> ::core::option::Option<f32> {
                 <$ty as $crate::Element>::opens(&self.0, at, view)
             }
@@ -642,7 +659,7 @@ macro_rules! area {
             impl $crate::bindings::Guest for Exports {
                 fn describe_forms() -> life_api::Definition {
                     with(|a| $crate::Area::lifecycle(a).map_or_else(
-                        || life_api::Definition { forms: vec![], parameters: vec![], mature: None },
+                        || life_api::Definition { forms: vec![], parameters: vec![], mature: None, stocked: 0 },
                         |life| life.describe_forms(),
                     ))
                 }
@@ -709,6 +726,10 @@ macro_rules! area {
 
                 fn declares() -> ::std::vec::Vec<$crate::RelationKind> {
                     with(|a| $crate::Area::declares(a))
+                }
+
+                fn gear() -> $crate::Gear {
+                    with(|a| $crate::Area::gear(a))
                 }
 
                 fn opens(points: ::std::vec::Vec<$crate::Point>, size: f32) -> ::core::option::Option<::std::vec::Vec<f32>> {

@@ -27,7 +27,7 @@ use plateau_engine::rules::{RolePolicy, tile_of_point};
 use plateau_engine::physics::Tool;
 use plateau_net::shows::{Doing, MOST_SAID, Showing, TALK_HEARD};
 
-use crate::carry::CarryState;
+use crate::carry::{self, CarryState};
 use crate::figure::{Figures, colour_of};
 use crate::place::{PlaceMode, PreviewAssets, preview_mesh_for};
 use crate::sculpt::{GhostAssets, Sculpt};
@@ -97,8 +97,9 @@ pub fn at_work(world: &World, who: &str, showing: Option<&Showing>) -> Option<St
 struct Hands {
     ghost: Entity,
     held: Entity,
-    /// What they carry, and its mesh.
+    /// What they carry, and its mesh; and what was fastened to it when that was made.
     carried: Option<(u32, scene::Posed)>,
+    with: Vec<u32>,
     /// Where the ghost is drawn, on its way to where they aim.
     at: Option<[f64; 3]>,
 }
@@ -187,14 +188,18 @@ pub fn hands(
                 ghost: commands.spawn((hidden.clone(), MeshMaterial3d(glass))).id(),
                 held: commands.spawn((hidden, MeshMaterial3d(surface.clone()))).id(),
                 carried: None,
+                with: Vec::new(),
                 at: None,
             }
         });
         // What they carry: its mesh made once.
-        let held = world.held_by(who).map(|held| held.id);
-        if h.carried.as_ref().map(|(id, _)| *id) != held {
+        let holds = world.held_by(who);
+        let held = holds.as_ref().map(|held| held.id);
+        let with = holds.as_ref().map_or_else(Vec::new, |held| held.with.clone());
+        if h.carried.as_ref().map(|(id, _)| *id) != held || h.with != with {
+            h.with = with;
             h.carried = held.and_then(|id| {
-                Some((id, scene::Posed::new(world.runtime.drawn_scene_of(id)?, [0.0, 0.0, 0.0, 1.0], &mut meshes)?))
+                Some((id, scene::Posed::new(&world.whole_scene(id)?, [0.0, 0.0, 0.0, 1.0], &mut meshes)?))
             });
         }
         if let (Some((_, posed)), Some(Doing::Carries { rot, .. })) = (&mut h.carried, shared.online.shown(who).map(|s| &s.doing)) {
@@ -248,7 +253,8 @@ pub fn hands(
                         Doing::Carries { rot, .. } => Quat::from_array(*rot).normalize(),
                         _ => facing,
                     };
-                    *t = Transform { translation: arms - rotation * (Vec3::from_array(physics.local_center) * shown), rotation, scale: Vec3::splat(shown) };
+                    let by_grip = holds.as_ref().filter(|_| !matches!(doing, Doing::Carries { .. })).and_then(|held| carry::in_grasp(world, held.id, held.hold?, figures.grasp_of(who)?, scale));
+                    *t = by_grip.unwrap_or(Transform { translation: arms - rotation * (Vec3::from_array(physics.local_center) * shown), rotation, scale: Vec3::splat(shown) });
                     seen.set_if_neq(Visibility::Visible);
                 }
                 None => {

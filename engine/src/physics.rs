@@ -66,6 +66,17 @@ pub const fn material_props(mat: Material) -> MaterialProps {
     }
 }
 
+/// How long a flame is held to `mat`, a metre of it, before it burns by itself (ticks). `None`: it
+/// never does.
+pub const fn catches(mat: Material) -> Option<u32> {
+    match mat {
+        Material::Leaf | Material::Grass => Some(60),
+        Material::Moss => Some(120),
+        Material::Wood => Some(360),
+        _ => None,
+    }
+}
+
 /// Scale-proportional body mass in kg (`75 kg` for a `1.7 m` person, scaling with `size^3`).
 pub fn player_mass_kg(player_size: f32) -> f32 {
     let r = max_f32(player_size / PERSON_HEIGHT, 1e-4);
@@ -111,7 +122,7 @@ impl Tool {
         }
     }
 
-    /// Stable lowercase token used in `plateau-world 16` save files (`tool <name>`).
+    /// Stable lowercase token used in `plateau-world 17` save files (`tool <name>`).
     pub fn save_name(self) -> &'static str {
         match self {
             Tool::All => "all",

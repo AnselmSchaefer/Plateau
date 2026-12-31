@@ -2,7 +2,7 @@
 /// A character is bounded data the engine reads (body, capabilities, abilities); what it does with
 /// it is the engine's physics, never the module's. Zero host capabilities beyond its seed and
 /// placement/customisation params.
-package plateau:character@0.2.0;
+package plateau:character@0.3.0;
 
 interface types {
     /// A point in character-local metres (feet at y = 0, facing -z, +y up).
@@ -115,6 +115,22 @@ interface types {
         name: string,
         verb: verb,
     }
+
+    /// A hand (ISLAND_PLAN.md, I5): where the character holds what has a grip. Its id is its
+    /// author's, not 0, and stays the same from one version of the character to the next.
+    record hand {
+        id: u16,
+        /// The arm it is on (as `elbow(i)`).
+        limb: u32,
+        /// The middle of its palm as the arm hangs; the way out of its thumb side; and the way its
+        /// fingers' knuckles look, in character-local metres.
+        at: point,
+        along: point,
+        front: point,
+        /// How thick a handle it closes about (metres), and the heaviest thing it holds (kg).
+        opening: f32,
+        lifts: f32,
+    }
 }
 
 /// What a character module may ask of the engine: only its seed and pure-data params.
@@ -127,7 +143,7 @@ interface host {
 }
 
 world character {
-    use types.{body-spec, capabilities, ability};
+    use types.{body-spec, capabilities, ability, hand};
 
     import host;
 
@@ -139,4 +155,7 @@ world character {
 
     /// Named abilities built from the engine's verbs. Asked once on load.
     export abilities: func() -> list<ability>;
+
+    /// Its hands, at most 4; none, and it carries things but works with none. Asked once on load.
+    export hands: func() -> list<hand>;
 }

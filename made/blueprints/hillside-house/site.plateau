@@ -1,11 +1,11 @@
-plateau-world 16
+plateau-world 17
 area A hillside above the shore
 seed 1
 mode world
 tile -4 11 areas/modules/ground.wasm seed 1
 landscape landscapes/island-seed-1-reach-32.landscape sha256 21a577462c0536eb64291c24d486b91e92c7261bbf9f41946f43693a15e0108c seed 1 reach 32 shape island wild areas/modules/ground.wasm
-module areas/modules/ground.wasm sha256 7248767122a59c393c6257cacd2f98120b2aa518157733ae1cf783cf9bd0fa9f
-module elements/modules/lantern.wasm sha256 46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2
+module areas/modules/ground.wasm sha256 5539c85a3307b0cec575a1843659dbc8ac68c8af2f0a549056f46fa314c3dce4
+module elements/modules/lantern.wasm sha256 64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd
 policy -4 11 owners ann visitor none,none,none,own border 2 spawn 3
 sdf carve box -246.95 57.14 724 1.050003 1.3000011 1.0999756 round 0 blend 0 mat none size 1.7 tool pickaxe mode world author ann
 sdf carve box -244.95 56.14 724 0.94999695 0.8999996 1 round 0 blend 0 mat none size 1.7 tool pickaxe mode world author ann

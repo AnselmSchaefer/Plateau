@@ -652,7 +652,7 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
 /// reaches, `√lumens · metres`, which grows with a lamp's size as its lumens do.
 const LAMPS: f32 = 480.0;
 
-fn light_components(l: &Light, eye: [f64; 3], scale: f64) -> (PointLight, Transform) {
+pub fn light_components(l: &Light, eye: [f64; 3], scale: f64) -> (PointLight, Transform) {
     let s = scale as f32;
     let pl = PointLight {
         color: Color::srgb(l.color[0], l.color[1], l.color[2]),

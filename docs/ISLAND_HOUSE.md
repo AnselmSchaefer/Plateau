@@ -140,7 +140,7 @@ world's own answer. It ends in a plan that pins every operation, and in what is 
 | `ReviseProject` | Agrees anew to what is left, once the site has changed. What is done stays as it was approved. |
 | `CancelProject` | Gives up the rest and what was held for it. What is built stays. |
 
-The save (`plateau-world 16`) keeps each whole operation with the module's hash, so what was agreed to is
+The save (`plateau-world 17`) keeps each whole operation with the module's hash, so what was agreed to is
 what is done, and the engine needs no design to do it. The design is asked again only to see whether the
 site has changed since. A step its owner did in their own way counts once what it asks for is there, to
 within ten centimetres for a person. Ordinary placements also match the seed and resolved settings.
@@ -152,9 +152,17 @@ hangs a second door.
 at most 64 steps, 256 m³ of strokes, 36,000 ticks and 256 units of timber and stone, all within 64 m of
 its origin. A world keeps 64 projects, each a record of at most 64 KiB with at most 64 survey points.
 
-**Not yet.** In a shared world nothing is built by a design from the window. Labour and supplies are the
-project's own account: they are not paid from what a player carries, take no time in the world, and
-nothing of them is won back from what is taken down. That, hauling and tools are I5.
+**What it is made of.** Where a world counts material (`economy on`), a project's timber and stone come
+out of its owner's pack, 75 kg and 500 kg a unit, as they are put to it. It may be begun with less than it
+takes. The next step it lacks something for waits, and says how much; `Enter` puts that to it once the pack
+holds it, and nothing done is done again. What is left goes back into the pack when it is given up, and
+what is taken down goes back to the project. Elsewhere it is only an account, and costs no one anything.
+A shovel in a hand digs its steps, a stroke at a time, for as long as they take ([I5](ISLAND_ECOSYSTEM.md)).
+
+**Not yet.** In a shared world nothing is built by a design from the window. Done by a key or for its
+owner, a step takes no time in the world. What is set down by hand, without a design, costs nothing in
+any world. A step made by hand in the owner's own way is paid for twice where material is counted, by
+the hand and by the project, unless it is estimated again before it counts.
 
 ## The room in the bank
 

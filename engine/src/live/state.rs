@@ -47,6 +47,7 @@ use crate::{Instance, Limits, Result};
 pub struct State {
     lives: super::lives::Lives,
     projects: super::projects::Projects,
+    conditions: super::condition::Conditions,
     edits: Arc<EditLog>,
     edit_authors: Arc<Vec<Option<String>>>,
     placed: Vec<PlacedElement>,
@@ -143,6 +144,7 @@ impl Checkpoint {
         let state = State {
             lives: world.lives.clone(),
             projects: world.projects.clone(),
+            conditions: world.conditions.clone(),
             // As opened: its masks and bricks made again from the same strokes.
             edits: world.edits.clone(),
             edit_authors: Arc::new(save.edit_authors),
@@ -249,6 +251,7 @@ impl World {
         State {
             lives: self.lives.clone(),
             projects: self.projects.clone(),
+            conditions: self.conditions.clone(),
             edits: self.edits.clone(),
             edit_authors: self.edit_authors.clone(),
             placed: self.placed.clone(),
@@ -288,11 +291,17 @@ impl World {
         if !self.history.dormant.is_empty() {
             serde_json::to_writer(&mut h, &self.history.dormant).expect("dormant lives");
         }
+        if !self.history.gone_conditions.is_empty() {
+            serde_json::to_writer(&mut h, &self.history.gone_conditions).expect("conditions of what is gone");
+        }
         for d in &self.history.undo {
             serde_json::to_writer(&mut h, &(None::<&String>, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
                 .expect("what a world knows is written as JSON");
             if let Some(change) = &d.project {
                 serde_json::to_writer(&mut h, change).expect("project undo");
+            }
+            if !d.worn.is_empty() {
+                serde_json::to_writer(&mut h, &d.worn).expect("wear undo");
             }
         }
         for (p, s) in &self.history.redo {
@@ -301,6 +310,9 @@ impl World {
                     .expect("what a world knows is written as JSON");
                 if let Some(change) = &d.project {
                     serde_json::to_writer(&mut h, change).expect("project redo");
+                }
+                if !d.worn.is_empty() {
+                    serde_json::to_writer(&mut h, &d.worn).expect("wear redo");
                 }
             }
         }
@@ -458,7 +470,7 @@ impl World {
         // What is carried is out of the world; what no longer is, in it again.
         let live = &state.live;
         if !live.held.is_empty() || !self.held.is_empty() {
-            let carried: BTreeSet<u32> = live.held.values().map(|h| h.id).collect();
+            let carried: BTreeSet<u32> = live.held.values().flat_map(Held::all).collect();
             let carried_now: BTreeSet<u32> = self.runtime.held_ids().into_iter().collect();
             for &id in carried_now.symmetric_difference(&carried) {
                 bounds.extend(self.find(id).and_then(|pl| sdf_at(self, pl)));
@@ -495,6 +507,7 @@ impl World {
         self.tick_open = live.tick_open;
         self.lives.clone_from(&state.lives);
         self.projects.clone_from(&state.projects);
+        self.conditions.clone_from(&state.conditions);
         // Rebuilding the field below restores the snapshot. Its pending
         // checks already describe exactly what needs to be sampled.
         self.wakes = super::lives::WakeQueue::default();
@@ -516,6 +529,7 @@ impl World {
         self.pending = Pending::default();
         self.journal = Default::default();
         self.inv_journal.clear();
+        self.wear_journal.clear();
         self.gone_edit = None;
         self.dirty = true;
         if reground || !bounds.is_empty() {

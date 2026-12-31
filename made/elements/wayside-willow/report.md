@@ -1,6 +1,6 @@
 # Judged
 
-Module `a11a7985e1d21d22bf7976722106345e9e1456c82dc7cdcc2ce85cd921dee066`, 87122 bytes.
+Module `6215e8351814c89491641fea1640a76f4d9e82a3a686e14657c18c2265642bb6`, 89886 bytes.
 
 A weeping willow planted as a cutting that grows in dry ground just as it does with its foot in water. Every `patience` seconds it grows one stage: first a slender young willow, then a full weeping willow about 3.2 m tall, whose long leafy strands hang almost to the ground and can be walked through. The tiny can climb the trunk of the young and the full willow. Sawn down low, its rooted stump puts up fresh shoots after the next step, wet or dry, and the piece sawn off is only wood.
 
@@ -36,13 +36,13 @@ In the game, `Shift+0` pauses the one aimed at and lets it go on, and `P`, then 
 ### sawn low in dry ground, its stump sprouts and what was cut off is only wood: kept
 
 - placed: "a weeping willow", 3.145 m tall
-- step 1, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump" (waits: unsupported attachment), 0.300 m tall; piece 1 without life, 3.145 m tall
+- step 1, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump" (waits: Weeping willow lies on it), 0.300 m tall; piece 1 without life, 3.145 m tall
 - step 4, its piece 1 is taken away: "a willow stump", 0.300 m tall; gone
 - step 5, 4 s pass: "a sprouting stump", 0.950 m tall; gone
 
 ### the young willow sawn down in dry ground sprouts from its stump: kept
 
 - placed: "a young willow", 1.656 m tall
-- step 1, it is sawn through at [0.0, 0.15, 0.0]: "a willow stump" (waits: unsupported attachment), 0.150 m tall; piece 1 without life, 1.656 m tall
+- step 1, it is sawn through at [0.0, 0.15, 0.0]: "a willow stump" (waits: Weeping willow lies on it), 0.150 m tall; piece 1 without life, 1.656 m tall
 - step 4, its piece 1 is taken away: "a willow stump", 0.150 m tall; gone
 - step 5, 4 s pass: "a sprouting stump", 0.950 m tall; gone

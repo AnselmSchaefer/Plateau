@@ -23,7 +23,7 @@ impl Lifecycle for BadLight {
         let form = |id, name: &str| Form {
             id, name: name.into(), events: Subscriptions { use_item: true, ..Default::default() }, probes: vec![],
         };
-        Definition { forms: vec![form(7, "on"), form(8, "off")], parameters: vec![], mature: None }
+        Definition { forms: vec![form(7, "on"), form(8, "off")], parameters: vec![], mature: None, stocked: 0 }
     }
     fn initial(&self, _: DefinitionInput, form_id: u16, _: Context) -> Result<Start, Failure> {
         Ok(Start { value: Life { form_id, state: vec![] }, wake_at: Some(60) })

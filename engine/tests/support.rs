@@ -880,7 +880,8 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    Made again 2026-12-31 (group 9): the boxes that part the ring from its island end at the cells'
     //    faces, no longer rounded and a third of a cell beyond, and a carved piece's bounds hold its thin
     //    ends too, so the first crown lies 7 mm lower; the log is the same.
-    const KEPT_SAVE_SHA: &str = "ff204c5391241071eda213b7f3247130c6be2f0b851df4c91b66e10138147913";
+    //    I5 bumped the header (`plateau-world 17`), and with the old one the save's hash is the old one.
+    const KEPT_SAVE_SHA: &str = "9aa06ff77cf2b9b7e34d8c9aff96cf324517a801b6003abe626c712c90aadbdc";
     const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
         0x65fb_42a0_1641_d996,

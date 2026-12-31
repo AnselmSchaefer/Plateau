@@ -28,7 +28,7 @@ use wasmtime::bail;
 
 use crate::carved::{Carver, Carving, Eye};
 use crate::fastened::carve_parts;
-use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, clip_scene_scoped, revalidate_affordances};
+use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, clip_scene_scoped, revalidate_affordances, revalidate_gear};
 use crate::edit::{Edit, EditLog, Op};
 use crate::mesh_sdf::MeshSdf;
 use crate::modules::{ModuleCheck, SavedModule};
@@ -424,6 +424,8 @@ pub struct CompiledElement {
     pub kinds: Vec<crate::graph::Declaration>,
     /// Its bounds for each set of params asked (by their bits).
     bounds_by_params: std::sync::Mutex<HashMap<Vec<u32>, Option<ElementBounds>>>,
+    /// What it calls itself for each set of params asked (`name_for`).
+    names_by_params: std::sync::Mutex<HashMap<Vec<u32>, String>>,
 }
 
 /// The name a module's declared kinds of relation are put under: its file's name without `.wasm`
@@ -457,12 +459,23 @@ impl CompiledElement {
         // made of that moves it (phase N).
         probe.affordances()?;
         probe.parts()?;
+        let gear = geared(probe.gear()?, &preview_scene)?;
         // The kinds of relation it declares, named after it (phase O).
         let kinds = probe.declares(&namespace_of(&module))?;
         let mut definition = compiled.definition()?;
         definition.bind_switch(&preview_scene)?;
+        if definition.staged && !gear.is_empty() {
+            wasmtime::bail!("a body that grows has no gear: what is worked with keeps its shape");
+        }
         let rooted = sdf_bounds.is_none() && ObjectPhysics::compute(&preview_scene, 1.0).rooted && probe.parts()?.parts.is_empty();
-        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, rooted, scatter, kinds, bounds_by_params: Default::default() }))
+        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, rooted, scatter, kinds, bounds_by_params: Default::default(), names_by_params: Default::default() }))
+    }
+
+    /// Its gear for a placement given `seed` and `params`, whole, as `ElementRuntime::gear_of` has it.
+    pub fn gear(&self, seed: u64, params: &[f32]) -> Result<crate::Gear> {
+        let mut wasm = self.compiled.instantiate_with(seed, params)?;
+        let gear = wasm.gear()?;
+        geared(gear, &wasm.scene()?)
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -484,6 +497,18 @@ impl CompiledElement {
         self.sdf_bounds.is_some()
     }
 
+    /// What it calls itself given `params`: a module may be a shovel or its blade alone.
+    pub fn name_for(&self, params: &[f32]) -> String {
+        if params.is_empty() {
+            return self.name.clone();
+        }
+        let mut cache = self.names_by_params.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(param_bits(params))
+            .or_insert_with(|| self.compiled.instantiate_with(1, params).and_then(|mut w| w.describe()).map_or_else(|_| self.name.clone(), |d| d.name))
+            .clone()
+    }
+
     /// Builds a deterministic element-local `MeshSdf` from all `solid: true` instances emitted by
     /// this element for `seed`, clipped by `clips` (and optional per-clip instance `limits`).
     /// Returns `Ok(None)` if no solid triangles remain.
@@ -498,6 +523,23 @@ impl CompiledElement {
         let sc = clip_scene_scoped(&raw, clips, limits);
         Ok(MeshSdf::from_solid_scene(&sc).map(Arc::new))
     }
+}
+
+/// `gear` checked against the `scene` of its element: every edge on a solid hard enough for it.
+fn geared(gear: crate::Gear, scene: &Scene) -> Result<crate::Gear> {
+    if gear.edges.is_empty() {
+        return Ok(gear);
+    }
+    let solid = MeshSdf::from_solid_scene(scene);
+    gear.on(|p| solid.as_ref()?.sample(p, f32::INFINITY).map(|a| (a.distance, a.material)))
+}
+
+/// What of `raw` is left to `placed`, cut and carved as it is.
+fn left_of(raw: &Arc<crate::Gear>, placed: &PlacedElement, sdf: Option<&MeshSdf>) -> Arc<crate::Gear> {
+    if raw.is_empty() || placed.clips.is_empty() && placed.local_edits.is_empty() {
+        return raw.clone();
+    }
+    Arc::new(revalidate_gear(raw, &placed.clips, &placed.clip_limits, sdf, &placed.local_edits))
 }
 
 /// `scene` without what was fastened where `placed` is carved away (`fastened::carve_parts`), and the
@@ -1305,6 +1347,10 @@ struct LiveElement {
     /// What it is made of that moves it (`Region::parts`, phase N), in its own frame: nothing once
     /// it is cut apart or masked (half a car is no car).
     parts: crate::Parts,
+    /// What it is to work with, wear, fit and drive (`Region::gear`, ISLAND_PLAN.md I5): as its module
+    /// says, and what of that is left to it cut and carved as it is.
+    raw_gear: Arc<crate::Gear>,
+    gear: Arc<crate::Gear>,
     held: bool,
     /// When true for a promoted element (viewer size > `scale * PROMOTED_SDF_MAX_SIZE_RATIO`),
     /// keeps its solid mesh collidable in `SceneWorld` as a macro-scale proxy (the coarse SDF
@@ -1599,6 +1645,17 @@ impl ElementRuntime {
         self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| &l.parts).filter(|p| !p.is_empty())
     }
 
+    /// What the element `id` is to work with, wear, fit and drive, in its own frame, carried or not
+    /// (ISLAND_PLAN.md, I5).
+    pub fn gear_of(&self, id: u32) -> Option<&Arc<crate::Gear>> {
+        self.live.binary_search_by_key(&id, |l| l.placed.id).ok().map(|i| &self.live[i].gear)
+    }
+
+    /// The placed elements whose gear is `like` that, by id, in order.
+    pub fn geared(&self, like: impl Fn(&crate::Gear) -> bool) -> Vec<u32> {
+        self.live.iter().filter(|l| like(&l.gear)).map(|l| l.placed.id).collect()
+    }
+
     /// The placed elements made of parts (phase N), by id, in order.
     pub fn with_parts(&self) -> Vec<u32> {
         let mut ids: Vec<u32> = self.live.iter().filter(|l| !l.held && !l.parts.is_empty()).map(|l| l.placed.id).collect();
@@ -1758,6 +1815,7 @@ impl ElementRuntime {
         }
         let raw_affordances = wasm.affordances()?;
         let raw_parts = wasm.parts()?;
+        let raw_gear = Arc::new(geared(wasm.gear()?, &raw_scene)?);
         let raw_has_parts = !raw_parts.is_empty();
         let has_mask_or_clip = !placed.clips.is_empty() || !placed.local_edits.is_empty();
         // Articulated vehicle `parts` survive local carving (`a_carved_car_still_drives_taking_its_carving_along`)
@@ -1780,6 +1838,7 @@ impl ElementRuntime {
             &placed.local_edits,
             raw_has_parts,
         );
+        let gear = left_of(&raw_gear, &placed, mesh_sdf.as_deref());
         let carving = carving.filter(|_| placed.is_promoted());
         let (local_scene, whole) = dressed(&placed, clipped, mesh_sdf.as_deref(), carving.as_ref());
         let solid_proxy = placed.is_promoted() && viewer_size > placed.scale * PROMOTED_SDF_MAX_SIZE_RATIO;
@@ -1817,6 +1876,8 @@ impl ElementRuntime {
             raw_has_parts,
             affordances,
             parts,
+            raw_gear,
+            gear,
             held: false,
             solid_proxy,
         };
@@ -1937,6 +1998,7 @@ impl ElementRuntime {
                 l.raw_has_parts,
             );
             world.set_holds(pl.id, &l.affordances.climbs);
+            l.gear = left_of(&l.raw_gear, &l.placed, l.mesh_sdf.as_deref());
         }
         let carving = carving.filter(|_| l.placed.is_promoted());
         let parts_changed = l.placed.part_edits != pl.part_edits;

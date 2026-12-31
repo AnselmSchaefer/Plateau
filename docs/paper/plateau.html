@@ -214,7 +214,7 @@ svg .muted { fill: var(--muted); }
   <rect x="406" y="38" width="150" height="32" rx="4" class="box1"/><text x="481" y="58" font-size="11" text-anchor="middle">Character</text>
   <rect x="568" y="38" width="170" height="32" rx="4" class="box1"/><text x="653" y="58" font-size="11" text-anchor="middle">Agent-made, in made/</text>
   <rect x="10" y="92" width="740" height="40" rx="6" class="box2"/>
-  <text x="380" y="110" font-size="12" text-anchor="middle" font-weight="600">Contract: plateau:region@0.7.0 · plateau:character@0.2.0</text>
+  <text x="380" y="110" font-size="12" text-anchor="middle" font-weight="600">Contract: plateau:region@0.7.0 · plateau:character@0.3.0</text>
   <text x="380" y="125" font-size="10.5" text-anchor="middle" class="muted">imports: seed, params, relations (read-only) · exports: sample, describe, scene, tick, interact, scatter, affordances, control, parts, declares</text>
   <rect x="10" y="146" width="740" height="150" rx="6" class="box1"/>
   <text x="22" y="164" font-size="12" font-weight="600">Engine (renderer-agnostic, deterministic)</text>
@@ -321,7 +321,7 @@ variant command {
 </table>
 </div>
 
-<p>Characters have their own world, <code>plateau:character@0.2.0</code> (a jointed body, capabilities and abilities, §14). Its 0.1.0 was refused rather than adapted when 0.2.0 changed the body’s meaning, with a message telling the agent to build it again: the one deliberate exception, taken while no 0.1.0 character existed outside tests.</p>
+<p>Characters have their own world, <code>plateau:character@0.3.0</code> (a jointed body, capabilities and abilities, §14). Its 0.1.0 was refused rather than adapted when 0.2.0 changed the body’s meaning, with a message telling the agent to build it again: the one deliberate exception, taken while no 0.1.0 character existed outside tests.</p>
 
 <h2>6&nbsp;&nbsp;The sandbox</h2>
 
@@ -548,7 +548,7 @@ fn interact(&amp;mut self, p: &amp;PlayerState) -&gt; Vec&lt;Command&gt; {
 
 <h2>14&nbsp;&nbsp;Characters</h2>
 
-<p>A player may become a character a module defines (<code>plateau:character@0.2.0</code>): a body (height, mass, a capsule or a few balls for collision, and a jointed mesh of at most 24 parts posed by a shared gait), capabilities (speed, climb, strength, jump) and abilities. The tiny and the person are themselves characters at the two ends of the range. Becoming one is an action (<code>Become</code>, <code>Unbecome</code>), saved with the module’s hash, and checked against the capability caps of the tile the body stands in, which the rule book sets: an area can say that nothing faster than a person runs here, or that no one climbs walls. The laws <code>characters_within_caps</code> and <code>body_clear</code> hold after every action. Seats and controls match characters by height, weight and reach, so a badger can sit in what fits a badger and nothing else. Because characters are modules like elements, the same authoring loop makes them; the badger of §9 kept every character law in its first round.</p>
+<p>A player may become a character a module defines (<code>plateau:character@0.3.0</code>): a body (height, mass, a capsule or a few balls for collision, and a jointed mesh of at most 24 parts posed by a shared gait), capabilities (speed, climb, strength, jump) and abilities. The tiny and the person are themselves characters at the two ends of the range. Becoming one is an action (<code>Become</code>, <code>Unbecome</code>), saved with the module’s hash, and checked against the capability caps of the tile the body stands in, which the rule book sets: an area can say that nothing faster than a person runs here, or that no one climbs walls. The laws <code>characters_within_caps</code> and <code>body_clear</code> hold after every action. Seats and controls match characters by height, weight and reach, so a badger can sit in what fits a badger and nothing else. Because characters are modules like elements, the same authoring loop makes them; the badger of §9 kept every character law in its first round.</p>
 
 <h2>15&nbsp;&nbsp;Evaluation</h2>
 
@@ -780,7 +780,7 @@ cargo run --release -p plateau-make --bin plateau -- inspect why 3              
 <tr><th>Term</th><th>Meaning in Plateau</th></tr>
 <tr><td>Area</td><td>A 64 m square of world: one module answering <code>sample</code> and <code>describe</code></td></tr>
 <tr><td>Element</td><td>A standalone module placed onto any area: an SDF landform or a procedural scene</td></tr>
-<tr><td>Character</td><td>A module a player becomes (<code>plateau:character@0.2.0</code>): a body, capabilities, abilities</td></tr>
+<tr><td>Character</td><td>A module a player becomes (<code>plateau:character@0.3.0</code>): a body, capabilities, abilities</td></tr>
 <tr><td>Size</td><td>A viewer’s height: the tiny 1.7 cm, a person 1.7 m, characters between</td></tr>
 <tr><td>Sample</td><td>A module’s answer at a point for a viewer of a size: distance to the surface, and material</td></tr>
 <tr><td>Chunk, ring</td><td>A cube of surface meshed by surface nets for a viewer; the chunks of one level about them, each ring further off made for a viewer twice as tall</td></tr>

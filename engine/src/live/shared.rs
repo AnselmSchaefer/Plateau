@@ -123,7 +123,7 @@ impl World {
             }
         };
         for &id in &reach.elements {
-            if let Some((who, _)) = self.held.iter().find(|(_, h)| h.id == id) {
+            if let Some((who, _)) = self.held.iter().find(|(_, h)| h.has(id)) {
                 if *who == caller {
                     return Some(format!("you are carrying {}: set it down before undoing", self.element_name(id)));
                 }
@@ -640,15 +640,7 @@ impl World {
                     self.drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)).is_none()
                 });
             if may_drop {
-                self.release_held(actor.id, tf, true, None);
-                self.shaken(held.id);
-                self.unrelate_moved(held.id);
-                if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&crate::graph::Relation::uprooted(held.id)) {
-                    self.relate(crate::graph::Relation::uprooted(held.id));
-                }
-                self.settle_relations(held.id);
-                self.pending.mend.insert(held.id);
-                self.pending.unsteady.insert(held.id);
+                self.set_down(actor.id, tf, None);
                 said.push(format!("put {} down", self.element_name(held.id)));
             } else {
                 self.release_held(actor.id, held.from, false, None);

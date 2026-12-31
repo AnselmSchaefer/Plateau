@@ -82,7 +82,7 @@ tile (21, 10) through the last two ticks. The HUD counted five elements.
 
 The [house](ISLAND_HOUSE.md) finished with the green door above three stone
 steps. The HUD counted seven terrain edits and two elements. It also showed
-38.7 tonnes of spoil in the pack. I5 needs to address hauling that much soil.
+38.7 tonnes of spoil in the pack. Since I5 what no one could carry of it does not weigh on them.
 
 These are scripted playbacks using a single local camera. The player runs
 frames between actions and streams terrain as the viewpoint changes. Some
@@ -103,7 +103,7 @@ Two small saves retain just the bodies from the first bad checkpoint in each cas
 | Reproduction (I0) | Movers lines at I0 | Observed penetration at I0 | Since I2, 2026-12-20 |
 |---|---|---|---|
 | [`boat-car.plateau`](../engine/tests/corpus/machines/boat-car.plateau) | 320, 352, 624, 640, 656 | Boat #1 into car #4, then #4 into #1, 7.0–10.4 cm | [`the_rowboat_and_the_amphibious_car_come_apart`](../engine/tests/machines.rs): driven on, neither goes deeper, and they part within tolerance. |
-| [`copter.plateau`](../engine/tests/corpus/machines/copter.plateau) | 880 through 976 every 16 lines, then 985 | Copter #6 into terrain, 7.5–8.1 cm | [`the_quadcopter_goes_no_deeper_into_terrain`](../engine/tests/machines.rs): put there, it goes no deeper, but it is not freed. |
+| [`copter.plateau`](../engine/tests/corpus/machines/copter.plateau) | 880 through 976 every 16 lines, then 985 | Copter #6 into terrain, 7.5–8.1 cm | [`the_quadcopter_comes_out_of_the_ledge`](../engine/tests/machines.rs): put there, it goes no deeper, and since I5 it comes out, worked or not. |
 
 Two faults let them in. A step asked only the moving body's own points, so
 the car stopped at its limit while the boat's bow lay between the car's
@@ -115,8 +115,11 @@ any deeper past 1.9 % of its size. Every recording now checks vehicle
 clearance at every settled line, not only at checkpoints, and finds none
 past tolerance. Only the movers recording changed.
 
-I5 owns any remaining vehicle-specific behaviour, including freeing a body
-already lodged as the copter is. Keep the isolated poses as collision probes.
+Since I5 a body stuck a third of a second in something further than anything
+goes by itself comes out the nearest way, as what is set down there would, and
+a carved vehicle's own solid is asked about other vehicles' points as a mesh
+one's is (`a_carved_car_keeps_a_rowboat_out`). Keep the isolated poses as
+collision probes.
 
 ## I2 · Preserve existing work and occupants
 

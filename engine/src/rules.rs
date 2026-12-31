@@ -611,6 +611,13 @@ pub struct RuleBook {
     /// is planted: changing it later moves no room. `None`: the engine's limit alone. Saved as
     /// `growth-room <cm>`.
     pub growth_room: Option<u32>,
+    /// How many living things that bring up young a tile may hold before none is born there any more
+    /// (ISLAND_PLAN.md, I5; 0: none ever is). `None`: `USUAL_BIRTHS` where one plays alone, and in a
+    /// world several share none, until its rule book says so. Saved as `births <n>`.
+    pub births: Option<u32>,
+    /// How long a year is, in seconds of the world's clock (`live::senses`); `None` for
+    /// `USUAL_YEAR`. Saved as `year <seconds>`.
+    pub year: Option<u32>,
     /// What claiming a tile costs in world mode, where material is counted: so many kilograms of a
     /// material, from the claimer's pack. Saved as `claim-cost <material> <kg>`.
     pub claim_cost: Option<(crate::Material, u32)>,
@@ -618,6 +625,10 @@ pub struct RuleBook {
 
 /// How many things one may have placed in the wilderness, if the rule book does not say.
 pub const USUAL_WILD: u32 = 32;
+/// How many that bring up young a tile may hold where one plays alone, if the rule book does not say.
+pub const USUAL_BIRTHS: u32 = 64;
+/// How long a year is, in seconds of the world's clock, if the rule book does not say: four hours.
+pub const USUAL_YEAR: u32 = 14_400;
 /// How many tiles one may claim, if the rule book does not say.
 pub const USUAL_CLAIMS: u32 = 4;
 /// How long a notice runs, in seconds of the world's clock, if the rule book does not say: as long
@@ -630,7 +641,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.growth_room.is_none() && self.claim_cost.is_none()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.growth_room.is_none() && self.births.is_none() && self.year.is_none() && self.claim_cost.is_none()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -929,6 +940,12 @@ impl RuleBook {
         if let Some(cm) = self.growth_room {
             out.push_str(&format!("growth-room {cm}\n"));
         }
+        if let Some(n) = self.births {
+            out.push_str(&format!("births {n}\n"));
+        }
+        if let Some(s) = self.year {
+            out.push_str(&format!("year {s}\n"));
+        }
         if let Some((m, kg)) = self.claim_cost {
             out.push_str(&format!("claim-cost {} {kg}\n", m.name()));
         }
@@ -965,7 +982,7 @@ impl RuleBook {
     }
 
     /// Reads a `claims <n>`, `lapse <seconds>`, `notice-for <seconds>`, `wild <n>`, `grow
-    /// <seconds>`, `growth-room <cm>` or `claim-cost <material> <kg>` record into the rule book.
+    /// <seconds>`, `growth-room <cm>`, `births <n>`, `year <seconds>` or `claim-cost <material> <kg>` record into the rule book.
     pub fn parse_count_line(&mut self, line: &str, line_no: usize) -> Result<()> {
         let tok: Vec<&str> = line.split_whitespace().collect();
         if let ["claim-cost", m, kg] = tok.as_slice() {
@@ -985,12 +1002,24 @@ impl RuleBook {
             "wild" => &mut self.wild,
             "grow" => &mut self.grow,
             "growth-room" => &mut self.growth_room,
+            "births" => &mut self.births,
+            "year" => &mut self.year,
             other => bail!("line {line_no}: unknown record `{other}`"),
         };
         if slot.replace(n).is_some() {
             bail!("line {line_no}: `{kw}` written twice");
         }
         Ok(())
+    }
+
+    /// How many that bring up young a tile may hold, for more to be born there.
+    pub fn births_on(&self, shared: bool) -> u32 {
+        self.births.unwrap_or(if shared { 0 } else { USUAL_BIRTHS })
+    }
+
+    /// How long a year is, in seconds of the world's clock.
+    pub fn year_long(&self) -> u32 {
+        self.year.unwrap_or(USUAL_YEAR).max(1)
     }
 
     /// How many tiles one player may claim, having played `played` seconds.

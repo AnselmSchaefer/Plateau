@@ -1,12 +1,12 @@
-plateau-world 16
+plateau-world 17
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
-module elements/modules/cart.wasm sha256 578e0c6f53c522b8401524e039662dc46d2457965e410ee37bc58e2db1a3a27e
-module elements/modules/lantern.wasm sha256 46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2
-module elements/modules/log.wasm sha256 c0a91ba905c8512c909a40dc954a0709ece45320865d2d582f0b31a2b3fc7d5f
-module elements/modules/tree.wasm sha256 0d488904a00a73263f241db9f4313224131bc0be713e8e008fb73d738d457f5c
+module areas/modules/garden.wasm sha256 89e077a796dd0fc93f9cbf94e79075e486e63ee192128733d7ba7eb57d314e19
+module elements/modules/cart.wasm sha256 a2ab4f14a24c489939541a4c54072f3e2cd24b4d0d7a1baf6457cd263b966f27
+module elements/modules/lantern.wasm sha256 64ef9e7cd5d9c0f282927b37fee78f301c31dbaedde071bf2ea04f39eb3d79fd
+module elements/modules/log.wasm sha256 1d5e8b1547ff184c6af821f5ace4b75de091067073734256d8f6328b8465630a
+module elements/modules/tree.wasm sha256 a1fa9935b82e4bae3d4c2ca42b3c67720ab188b4c8fc082c0ed364df1d85a7e6
 policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal
 sdf add sphere 47.248802 0 43.9152 0.44395 blend 0.1 mat soil size 1.7 tool all author cal
 sdf carve sphere 40.158 0.29304004 45.1936 0.55235004 blend 0.1 mat none size 1.7 tool all author bea

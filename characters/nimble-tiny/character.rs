@@ -212,6 +212,14 @@ impl Character for NimbleTiny {
         Capabilities { walk: 1.25 * h, run: 3.4 * h, swim: 0.9 * h, jump: 0.55 * h, strength: 900.0 * r * r * r, reach: 3.2 * h, grip: 0.95 }
     }
 
+    fn hands(&self) -> Vec<Hand> {
+        let s = self.height / PERSON;
+        // The right one first: it takes a tool that either could.
+        [(1, 1, 1.0f32), (2, 0, -1.0)]
+            .map(|(id, limb, side)| Hand::new(id, limb, [0.189 * side * s, 0.815 * s, -0.02 * s], [0.0, 0.0, -1.0], [side, 0.0, 0.0], 0.042 * s, 4e+00 * s * s * s))
+            .into()
+    }
+
     fn abilities(&self) -> Vec<Ability> {
         vec![Ability { name: "wall-climb".into(), verb: Verb::Climb(0.95) }, Ability { name: "spring-leap".into(), verb: Verb::Leap(1.35) }]
     }

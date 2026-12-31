@@ -32,6 +32,9 @@ pub(super) enum PartitionCut {
         plane: ClipPlane,
         /// Optional world translation nudging the upper piece apart (e.g. a horizontal saw cut).
         nudge: Option<[f32; 3]>,
+        /// How wide the blade's cut is (in the element's own metres): so much of the upper piece is
+        /// gone, from the plane on.
+        kerf: f32,
     },
     Mask {
         for_rest: Vec<Edit>,
@@ -140,25 +143,26 @@ impl World {
         }
 
         let (sep, rest_rel, part_rel, mut lower, mut upper, masked, mask_owner) = match cut {
-            PartitionCut::Plane { plane, nudge } => {
+            PartitionCut::Plane { plane, nudge, kerf } => {
+                let beyond = ClipPlane { offset: plane.offset + kerf, ..plane };
                 if original.clips.len() >= MAX_CLIPS {
                     return Err("cannot cut further: clip limit reached".into());
                 }
                 let Some(scene) = self.runtime.local_scene_of(id).cloned() else {
                     return Err(format!("{} cannot be cut", self.element_name(id)));
                 };
-                if clip_scene(&scene, &[plane.flipped()]).instances.is_empty() || clip_scene(&scene, &[plane]).instances.is_empty() {
+                if clip_scene(&scene, &[plane.flipped()]).instances.is_empty() || clip_scene(&scene, &[beyond]).instances.is_empty() {
                     return Err("cut plane missed solid geometry — aim nearer the middle".into());
                 }
                 let mut lower = original.clone();
                 lower.push_clip(plane.flipped());
                 let mut upper = original.clone();
-                upper.push_clip(plane);
+                upper.push_clip(beyond);
                 if let Some(shift) = nudge {
                     let tf = original.transform();
                     upper.set_transform(PlacementTransform::with_rot([0, 1, 2].map(|a| tf.pos[a] + shift[a]), tf.rot, tf.scale));
                 }
-                (Separation::Plane, Data::Cut(plane.flipped()), Data::Cut(plane), lower, upper, false, None)
+                (Separation::Plane, Data::Cut(plane.flipped()), Data::Cut(beyond), lower, upper, false, None)
             }
             PartitionCut::Mask { for_rest, for_part, grid, labels, part } => {
                 if for_rest.is_empty() || for_part.is_empty() {
@@ -262,6 +266,8 @@ impl World {
             }
             return Err(format!("chop failed: {e}"));
         }
+
+        self.share_condition(id, [lower_id, upper_id]);
 
         for (piece, data) in [(lower_id, rest_rel), (upper_id, part_rel)] {
             let rel = match data {
@@ -408,7 +414,7 @@ impl World {
         piece_ids: [u32; 2],
         parent_raw_scene: &Scene,
         parent_anchors: &BTreeMap<u16, [f32; 3]>,
-        parent_samples: &[Option<bool>],
+        parent_samples: &[Option<crate::wasm::life::Sample>],
     ) -> Result<()> {
         // Both the host balance and the guest must account for the same active time.
         // Survivors start their own pause at the tick of the cut.

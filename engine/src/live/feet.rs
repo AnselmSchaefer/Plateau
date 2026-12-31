@@ -10,7 +10,7 @@ use super::relations::{skin_points, solid_faces};
 use super::setting::Shape;
 use crate::{Region, Result};
 use crate::compose::{CompiledElement, PlacementTransform, quat_mul, quat_normalize, quat_rotate};
-use crate::math::Exact;
+use crate::math::{Exact, cross3, dot3};
 
 /// The steepest ground a thing is turned to stand on: how much it rises for each metre across.
 const GENTLE: f32 = 0.5;
@@ -73,7 +73,7 @@ impl Feet {
             return Ok(None);
         }
         let scene = made.scene()?;
-        let (mut points, faces) = solid_faces(&scene, PlacementTransform::IDENTITY);
+        let (mut points, _) = solid_faces(&scene, PlacementTransform::IDENTITY);
         let lo = points.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].least(p[a])));
         let hi = points.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].most(p[a])));
         if points.is_empty() || lo[1] < -0.15 {
@@ -103,18 +103,8 @@ impl Feet {
                 at.push(p);
             }
         }
-        // The middle of what it holds: each face a wedge to the middle of its bounds.
         let mid = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
-        let (mut volume, mut sum) = (0.0f32, [0.0f32; 3]);
-        for t in &faces {
-            let [a, b, c] = t.map(|p| [0, 1, 2].map(|k| p[k] - mid[k]));
-            let v = crate::math::dot3(a, [b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]]);
-            volume += v;
-            sum = [0, 1, 2].map(|k| sum[k] + v * 0.25 * (a[k] + b[k] + c[k]));
-        }
-        let middle = [0, 1, 2].map(|k| mid[k] + sum[k] / volume);
-        let held = volume > 0.0 && (0..3).all(|k| (lo[k]..=hi[k]).contains(&middle[k]));
-        let middle = if held { middle } else { mid };
+        let middle = middle_of(&scene, mid).filter(|m| (0..3).all(|k| (lo[k]..=hi[k]).contains(&m[k]))).unwrap_or(mid);
         // On ground that slopes a little, whichever way: turned with that, and hardly more.
         let steady = [(STEADY, 0.0), (-STEADY, 0.0), (0.0, STEADY), (0.0, -STEADY)].into_iter().all(|(x, z)| {
             let needs: Vec<([f32; 2], f32)> = at.iter().map(|p| ([p[0], p[2]], x * p[0] + z * p[2] - p[1])).collect();
@@ -124,6 +114,31 @@ impl Feet {
         });
         Ok(Some(Feet { at, middle, span: long, steady }))
     }
+}
+
+/// The middle of what the solids of `scene` hold, each face a wedge to `mid`, turned the way its
+/// normals say, as things are weighed (`ObjectPhysics::compute`): a face may be wound either way. (Taken
+/// as wound, a box counted a third, and a saw bench was put down by a middle 14 cm off its own: it
+/// toppled at once.) `None`: they hold nothing.
+fn middle_of(scene: &crate::Scene, mid: [f32; 3]) -> Option<[f32; 3]> {
+    let has_solid = scene.instances.iter().any(|i| i.solid);
+    let (mut volume, mut sum) = (0.0f32, [0.0f32; 3]);
+    for inst in scene.instances.iter().filter(|i| i.solid || !has_solid) {
+        let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let [Some(a), Some(b), Some(c)] = t.map(|k| mesh.vertices.get(k as usize)) else { continue };
+            let at = [a, b, c].map(|v| { let p = crate::scene::instance_local_to_world(v.pos, inst); [0, 1, 2].map(|k| p[k] - mid[k]) });
+            // Its outward way, scaled as a normal is.
+            let n = [0, 1, 2].map(|k| (a.normal[k] + b.normal[k] + c.normal[k]) / if inst.scale[k].abs() > 1e-5 { inst.scale[k] } else { 1.0 });
+            let out = quat_rotate(inst.rot, n);
+            let (e, f) = ([0, 1, 2].map(|k| at[1][k] - at[0][k]), [0, 1, 2].map(|k| at[2][k] - at[0][k]));
+            let v = dot3(at[0], cross3(at[1], at[2]));
+            let v = if dot3(cross3(e, f), out) < 0.0 { -v } else { v };
+            volume += v;
+            sum = [0, 1, 2].map(|k| sum[k] + v * 0.25 * (at[0][k] + at[1][k] + at[2][k]));
+        }
+    }
+    (volume > 0.0).then(|| [0, 1, 2].map(|k| mid[k] + sum[k] / volume))
 }
 
 impl World {
@@ -164,6 +179,9 @@ impl World {
     fn stands_turned(&mut self, feet: &Feet, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Result<PlacementTransform, Falls> {
         let mut tf = PlacementTransform::new([at[0], 0.0, at[2]], yaw, scale);
         let mut upright = None;
+        // The ground as it is to what stands on it, as a fall asks it (`World::fall`): to someone larger its
+        // small bumps are not there, and a pail put down by them tipped as soon as it was asked again.
+        let fine = (feet.span * scale).clamp(crate::SMALLEST, crate::LARGEST);
         for round in 0..=ROUNDS {
             let points: Vec<[f32; 3]> = feet.at.iter().map(|&p| tf.local_to_world_point(p)).collect();
             let mut needs = Vec::with_capacity(points.len());
@@ -172,10 +190,10 @@ impl World {
                 let across = ((p[0] - at[0]) * (p[0] - at[0]) + (p[2] - at[2]) * (p[2] - at[2])).sqrt();
                 let from = GENTLE * across + 0.05 * size;
                 let start = [p[0] as f64, (at[1] + from) as f64, p[2] as f64];
-                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], size, 2.0 * from).ok().flatten() {
+                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], fine, 2.0 * from).ok().flatten() {
                     if start[1] - hit[1] < 0.001 * size as f64 {
                         // In something already: a hillside steeper than it is turned to, or a wall.
-                        let out = crate::edit::surface_normal(&mut self.combined(), start, size).unwrap_or([0.0, 1.0, 0.0]);
+                        let out = crate::edit::surface_normal(&mut self.combined(), start, fine).unwrap_or([0.0, 1.0, 0.0]);
                         return Err(if out[1] >= super::relations::LEVEL { Falls::Over(upright) } else { Falls::InTheWay });
                     }
                     needs.push(([p[0] - at[0], p[2] - at[2]], hit[1] as f32 - p[1]));
