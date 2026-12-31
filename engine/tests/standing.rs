@@ -200,3 +200,38 @@ fn nothing_is_placed_hovering_or_in_a_hill() {
     println!("{stood} stood, {turned} to be turned, {steep} too steep");
     assert!(stood > 100 && turned > 5 && steep > 10 && wrong.is_empty(), "{stood} stood, {turned} to be turned, {steep} too steep; {wrong:#?}");
 }
+
+/// What is long, or made of boxes, on the top of a small steep mound, turned every way: where it may be put, it
+/// stays. (Its weight was thought to be where the faces of its boxes, wound either way, said: a saw bench
+/// put down there toppled at once.)
+#[test]
+fn what_is_put_on_a_small_mound_does_not_topple() {
+    let mut world = garden();
+    let mut body = Body::standing(&mut world.combined(), [30.0, 20.0, 50.0], PERSON).unwrap();
+    let at = [36.0, world.ground_height(36.0, 46.0).unwrap() - 0.5, 46.0];
+    let edit = Edit::add(Shape::Sphere { radius: 2.2 }, at, 0.3, Material::Soil, PERSON);
+    assert!(world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Sculpt { edit, hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }).is_done());
+    let from = world.state();
+    let (mut stood, mut wrong) = (0, Vec::new());
+    for name in ["saw-bench", "bench", "sign", "crank"] {
+        let module = format!("elements/modules/{name}.wasm");
+        let el = world.catalog.get_or_load(&module).unwrap();
+        let new = New::of(&el, 7, &[]).unwrap();
+        for k in 0..18 {
+            let (a, r) = (2.4 * k as f32, 0.09 * k as f32);
+            let (x, z) = (36.0 + r * a.cos(), 46.0 + r * a.sin());
+            let at = [x, world.ground_height(x, z).unwrap(), z];
+            for turn in 0..6 {
+                let Ok(tf) = world.place_for(&new, at, turn as f32 * std::f32::consts::FRAC_PI_3, 1.0, PERSON) else { continue };
+                put(&mut world, &module, tf);
+                stood += 1;
+                let fell = world.ask_all_again();
+                if fell.iter().any(|(_, by)| *by > 0.1) {
+                    wrong.push(format!("{name} at {at:.2?}, turned {turn} sixths: {fell:.2?}"));
+                }
+                world.restore(&from).unwrap();
+            }
+        }
+    }
+    assert!(stood > 60 && wrong.is_empty(), "{stood} stood; {wrong:#?}");
+}
