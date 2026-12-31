@@ -1862,6 +1862,7 @@ with the same pinned tools produces the same module hash.
 **Decided by the user (2026-12-31):** anyone may add things of their own to a world, by a basic contract, one of each and without
 effect on what is in the Gallery. In the Gallery a stricter contract holds, materials are defined there, and everything a world begins
 with comes from it ([own things and the catalogue](docs/EVOLVING_PROPERTIES.md#own-things-and-the-catalogue)).
+Players who neither program nor own a thing can find what is odd about it and refine it, in the game ([how, proposed](docs/REFINING_BY_PLAYERS.md)).
 
 Depends on I4. Require I5 for the full ecological demonstration. Build on
 `plateau-net`, the existing sequencer and the rights tests. Keep discovery,
