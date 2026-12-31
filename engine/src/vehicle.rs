@@ -618,18 +618,11 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
         let p = pull(way);
         -p.signum() * p.abs().least(most)
     };
-    let vl = dot(v, roll);
     let mut fl = if rolls {
-        // Rolling, it is pushed as driven, against itself a little, and braked.
-        let mut f = drive;
-        // Driven against the way it goes, it brakes (as a car's driver presses back).
-        if drive * vl < 0.0 {
-            f = held(roll, drive.abs().least(most));
-        }
-        if drive == 0.0 {
-            f += held(roll, (0.015 + brake) * most);
-        }
-        f
+        // Rolling, it is pushed as driven, whichever way it goes: against that, it is slowed, stopped and
+        // sent back. (Held back only as hard as would stop it, a car creeping down a slope backwards crept
+        // on for good at full throttle.) Not driven, it rolls against itself a little, and is braked.
+        if drive != 0.0 { drive } else { held(roll, (0.015 + brake) * most) }
     } else {
         // A leg walks as it is driven, and holds where it is not.
         if drive != 0.0 { drive + held(roll, 0.2 * press) } else { held(roll, most) }
@@ -777,6 +770,16 @@ mod tests {
         // Where the rule book gives no lift, only drag is left (sinking, a little of it upward).
         let none = wing_push(up, chord, 10.0, AIR_DENSITY, [0.0, -1.0, -20.0], 0.0, 0.0);
         assert!(none[1] < 0.05 * f[1], "{none:?}: no lift where the rule book gives none");
+    }
+
+    /// Driven against the way it creeps, a wheel does not only hold it: it turns it back.
+    #[test]
+    fn a_wheel_driven_against_the_way_it_rolls_sends_it_back() {
+        let c = Contact { depth: 0.01, normal: [0.0, 1.0, 0.0], point: [0.0; 3], grip: 0.5 };
+        for back in [1e-4, 5e-3, 3.0] {
+            let f = wheel_push(&c, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, back], 1e5, 0.0, |_| 100.0, 0.01, 300.0, 0.0, true, [0.0, -9.81, 0.0]);
+            assert!((f[2] + 300.0).abs() < 1e-2, "rolling back at {back} m/s: {f:?}");
+        }
     }
 
     #[test]
