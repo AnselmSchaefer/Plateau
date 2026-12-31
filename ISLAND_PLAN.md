@@ -649,7 +649,8 @@ returned modules pinned. Neither fix changes a contract or the save format.
 ran in the release player. Clock lines had moved the camera to the origin.
 After the [viewer fix](play/src/replay.rs) the last view stayed beside the
 split bench. The green door appeared above all three treads. The pack still
-held 38.7 tonnes of excavated soil. Cover hauling and storage in I5.
+held 38.7 tonnes of excavated soil. (Since I5 what no one could carry lies where it was
+dug, still theirs, and does not weigh on them.)
 
 **Local checks.** All 69 non-player workspace targets completed across resumed
 runs (550 passed, four ignored). The release player passed 23 tests. The
@@ -1714,7 +1715,8 @@ Surprises and limits:
   too weakly to be seen by day. The estimate now tells the first two before anything is built. The
   third was the viewer's, and is mended for every lamp.
 - Work and supplies are the project's own account. They are not paid from what a player carries and take
-  no time in the world. Hauling, tools and salvage are I5.
+  no time in the world. (Since I5 a shovel in a hand does take it, and where material is counted the
+  timber and stone come out of the pack.)
 - In a shared world nothing is built by a design from the window yet.
 - Ann is the test's player, moved by a script. Nobody at a keyboard has built with it yet.
 - A design cannot be stretched. It has no named dimensions to change in the preview, only its place,
@@ -1761,36 +1763,41 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 
 ### I5 · An ecosystem of independently authored objects
 
-**To be looked at again before it is begun (2026-12-26):** things are built by a design the AI draws up
-and the player approves and changes in words ([how](docs/BUILD_BY_DESIGN.md)), not dug by hand. What
-follows about excavating with a held shovel was planned before that decision.
+**Built, 2026-12-31,** anew from `main` and without the first trial of it. [How it works, how to try it and
+where each test is](docs/ISLAND_ECOSYSTEM.md). Things are built by a design the AI draws up and the player
+approves ([how](docs/BUILD_BY_DESIGN.md)), so a held shovel digs the steps of a design and never freely.
 
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
 
-- [ ] Have different creators extend the plain character and decorative shovel
+- [x] Have different creators extend the plain character and decorative shovel
   through the I0 sequence. Implement hand attachment, tool and material data,
   and validated use. Show the held item in first and third person. Repeat with
   a different compatible tool without changing the character.
-- [ ] Close any vehicle-specific overlap cases from I0.
-- [ ] Refine a car into an assembly with a removable engine. Test drive,
+- [x] Close any vehicle-specific overlap cases from I0.
+- [x] Refine a car into an assembly with a removable engine. Test drive,
   detachment and compatible replacement. Check that the old engine's mass
   and fuel appear exactly once and that an incompatible swap leaves it intact.
-- [ ] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
+- [x] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
   shovel and a player-made machine. Compare creative and survival costs.
   Exhaust the timber supply, replenish it and finish without redoing work.
+  (With the small house of the garden. The one on the seed 1 hill is for the hand test.)
 - [ ] Add heat exposure, material consumption, extinguishing and damage policy.
-  Then add environmental inputs needed for seasonal growth, decay and pollination.
+  (**Parked by the user, 2026-12-31**, for a session of its own:
+  [what is open](docs/ISLAND_ECOSYSTEM.md#fire-parked). What is there is a stand-in.)
+- [x] Then add environmental inputs needed for seasonal growth, decay and pollination.
   Define the source, units, sampling frequency and replay data for each.
-- [ ] Add limited reproduction within the same module. Validate a birth against
+  (Growth and pollination use them. Nothing decays: no element may take itself away.)
+- [x] Add limited reproduction within the same module. Validate a birth against
   the parent's resources, target site, owner, population cap and rule book. Make
   natural reproduction opt-in in shared worlds. Recheck on ownership changes.
-- [ ] Run a grove where every generation seeds the next. Race two families for
+- [x] Run a grove where every generation seeds the next. Race two families for
   the last space on a tile. Cut, transfer and reload at the limit. Verify the
   same winner, remaining capacity and paused descendants on a late joiner.
-- [ ] Have different creators make a tree, cart and processing machine using only
+- [x] Have different creators make a tree, cart and processing machine using only
   the shared documentation. First move a log on the cart. Then demonstrate a
   waterwheel driving the machine to turn timber into smaller useful pieces.
+  (The creators are separate files of one session, held to the guides. No one outside has made one yet.)
 
 **Exit tests.** Upgrade a held, worn shovel to separate handle and blade wear.
 The same hand keeps its grip through reload. Remove the blade and verify that
@@ -1800,6 +1807,9 @@ A tile boundary stops unauthorised damage and births. Two seeds competing for on
 site produce the same winner on every replica. Process an unusual log without
 checking its module name. Disconnect power and show the machine stops. Account
 for consumed and produced material, including waste.
+
+**Passed by script, 2026-12-31**, not yet by hand. The dry and the wet log pass with the stand-in for fire.
+[Where each is shown](docs/ISLAND_ECOSYSTEM.md#where-each-exit-test-is-shown).
 
 ### I6 · Optional Blender workflow
 

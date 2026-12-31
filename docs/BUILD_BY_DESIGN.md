@@ -344,5 +344,5 @@ What is drawn up is drawn up on the machine of whoever asked, by their own subsc
 
 ## What is still missing
 
-Nothing that was planned. One question for the plan is left: `ISLAND_PLAN.md` has digging with a shovel as a main part of
-I5. That is to be looked at again in the light of this decision.
+Nothing that was planned. The question of digging with a shovel is settled in I5: a shovel in a hand digs the steps of
+one's own design, a stroke at a time, and nothing else ([ISLAND_ECOSYSTEM.md](ISLAND_ECOSYSTEM.md)).

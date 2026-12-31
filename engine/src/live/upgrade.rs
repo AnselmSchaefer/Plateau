@@ -395,7 +395,7 @@ impl World {
         // What waits to be brought up is not: it is asked for again, by the version it is then.
         value.stock += r.bears.iter().map(|b| b.stock + 1).sum::<u64>();
         el.validate_life(pl.seed, &pl.params, &value).map_err(|e| format!("the other version cannot read its state: {e:#}"))?;
-        if el.definition.switch.is_none() && value.stock > u64::from(el.definition.stocked) {
+        if el.definition.switch.is_none() && value.stock > el.definition.stocked {
             return Err(format!("it still holds {}, and the other version has room for {}", value.stock, el.definition.stocked));
         }
         let room = match el.definition.mature {

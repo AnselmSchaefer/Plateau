@@ -201,11 +201,16 @@ fn a_house_is_dug_with_a_shovel_and_finished_with_timber_a_stream_sawed() {
     let on = w.find(bench).unwrap().transform().local_to_world_point([0.0, 0.64, 1.15]);
     ann.goes(&mut w, on[0] + 1.2, bank, on[2] - 0.6);
 
-    // Logs sawn, and what comes off put by, until there is enough. A log is too much to carry off whole.
+    // Logs sawn, and what comes off put by, until there is enough. The hill she dug is not on her back.
+    assert!(w.inventory("ann").get(Material::Soil) > 20_000.0);
     let mut logs = 0;
     while let Err(why) = next(&mut w, &designs) {
         assert!(why.contains("the pack holds"), "{why}");
-        let log = ann.put(&mut w, "log", on, std::f32::consts::FRAC_PI_2, vec![]);
+        let lies = [on[0] + 2.4, on[2] - 1.0];
+        let y = w.ground_height(lies[0], lies[1]).unwrap();
+        let log = ann.put(&mut w, "log", [lies[0], y, lies[1]], 0.3, vec![]);
+        ann.done(&mut w, Action::Grab { id: log });
+        ann.done(&mut w, Action::Drop { pos: on, rot: plateau_engine::compose::yaw_quat(std::f32::consts::FRAC_PI_2) });
         logs += 1;
         assert!(logs < 8, "{why}");
         let whole = w.physics_of(log).unwrap().world_mass_kg;

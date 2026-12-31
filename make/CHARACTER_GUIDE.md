@@ -94,6 +94,25 @@ Every field must be finite and within engine limits (an area's `RuleBook` may ca
 | `grip` | `0.0 ..= 1.0` | `0.0` normal slopes; `>= 0.5` climbs steep walls (`0.95` near-vertical). |
 | `abilities` | `<= 8` named abilities | `Verb::Climb(0..=1)`, `Verb::Shove(0..=10*h/1.7)`, `Verb::Leap(1..=2)`. |
 
+## Hands (optional)
+
+`fn hands` says where the character holds a thing by its grip, to work with it: a shovel, a saw, a torch.
+Without hands it still picks things up and carries them, and works with none.
+
+```rust
+fn hands(&self) -> Vec<Hand> {
+    let s = self.height / 1.7;
+    [(1, 1, 1.0f32), (2, 0, -1.0)] // the right one first: it takes a tool that either could
+        .map(|(id, limb, side)| Hand::new(id, limb, [0.23 * side * s, 0.748 * s, -0.034 * s], [0.0, 0.0, -1.0], [side, 0.0, 0.0], 0.045 * s, 5.0 * s * s * s))
+        .into()
+}
+```
+
+`Hand::new(id, limb, at, along, front, opening, lifts)`: ids are not 0 and stay the same from one version
+to the next, for a hold is known by them. `limb` is the arm's `i`; `at` is the palm as that arm hangs in
+your mesh; a handle runs `along` out of the thumb side, and the knuckles look `front`. It closes about what
+is up to `opening` metres thick and holds up to `lifts` kg by a grip. Make both as large as the hand is drawn.
+
 ## Articulated parts (limbs that really move)
 
 `mesh` is a list of parts, each hanging from a joint. The engine poses every joint each frame from

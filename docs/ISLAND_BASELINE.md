@@ -82,7 +82,7 @@ tile (21, 10) through the last two ticks. The HUD counted five elements.
 
 The [house](ISLAND_HOUSE.md) finished with the green door above three stone
 steps. The HUD counted seven terrain edits and two elements. It also showed
-38.7 tonnes of spoil in the pack. I5 needs to address hauling that much soil.
+38.7 tonnes of spoil in the pack. Since I5 what no one could carry of it does not weigh on them.
 
 These are scripted playbacks using a single local camera. The player runs
 frames between actions and streams terrain as the viewpoint changes. Some

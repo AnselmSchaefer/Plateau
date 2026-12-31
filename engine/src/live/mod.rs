@@ -299,6 +299,9 @@ pub struct TileJoins {
     pub broken: Vec<crate::laws::BrokenJoin>,
 }
 
+/// The most of their strength whoever carries dug material has on their back.
+const PACKED: f32 = 0.75;
+
 /// The live world.
 pub struct World {
     /// The areas' modules, compiled: what chunk workers make their own instances of.
@@ -919,8 +922,14 @@ impl World {
     }
 
     /// Extra carried pack mass counted toward carry limits & speed (`0.0` unless material is counted).
+    /// No one has a hill on their back: of what they dug or quarried, what is more than they could
+    /// carry with a hand still free lies where they had it from, theirs to build with all the same.
     pub fn carried_pack_kg(&self, player: &str) -> f32 {
-        if self.counts_material() { self.inventory_mass_kg(player) } else { 0.0 }
+        if !self.counts_material() {
+            return 0.0;
+        }
+        let size = self.players.get(player).map_or(crate::SIZES[1].1, |b| b.size);
+        self.inventory_mass_kg(player).least(PACKED * self.player_strength_kg(player, size))
     }
 
     /// Movement speed multiplier in `[0.35..=1.0]` accounting for both any held object and carried

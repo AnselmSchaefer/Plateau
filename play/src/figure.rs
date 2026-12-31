@@ -523,7 +523,7 @@ impl Figured {
             // The built-in figure's as in a body as tall as it is made.
             let (rig, hand, height) = match world.active_character(seen.who) {
                 Some(c) => (c.spec.body.rig(), hand, c.spec.body.height),
-                None => (pose::person_rig(), plateau_engine::character::Hand::standard(DRAWN_AS)[usize::from(hand.id == 2)].clone(), DRAWN_AS),
+                None => (pose::person_rig(), plateau_engine::character::Hand::standard(DRAWN_AS)[usize::from(hand.id == 2)], DRAWN_AS),
             };
             let (middle, along, front) = pose::hand(&rig, &pose, &hand);
             let per = size * DRAWN_AS / height.max(1e-4);

@@ -184,6 +184,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   A switched light uses the same transition for a wake and a player press. The
   engine checks the switch in the live scene and validates the debit, deadline
   and local light before committing. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
+- **Young and what a wake is told** (`live::births`, `live::senses`; I5): a proposal's births wait in
+  their parent's record and are brought up at most four a tick, oldest first, or refused and given back.
+  Season, light, warmth, damp and kin are read at the wake from what the world keeps, and never saved.
+- **What things are to work with** (`gear`, `live::hands`, `live::fitted`, `live::tools`; I5,
+  [how it works together](docs/ISLAND_ECOSYSTEM.md)): an element says its grips, wears, edges, sockets,
+  plugs, shafts, wheel, engine and mills. A fitted piece is a mount of the engine's own kind
+  (`engine/fitted`), so holding, falling, cutting and riding have one rule for all that is fastened.
+  `Use` is one stroke of an edge; on the ground it is labour at a step of the holder's own design.
+- **What goes by itself** (`live::works`, `live::fire`; I5): saws, fires and births are one action of the
+  clock's, `Works`, logged only when something came of it and no one's to undo. What a thing has been
+  through (worn, burnt, wet, its fuel, a cut half made) is its `Condition`, saved apart from its placement.
 - **Building by a design** (`blueprint`, `live::projects`; I1, I4; the [house trial](docs/ISLAND_HOUSE.md)).
   A blueprint is data: steps in whole millimetres from an origin (survey, dig, put down, place, fit,
   build another by its hash) and what must be so at the end. `blueprint::estimate` builds it on a copy
@@ -197,7 +208,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   plan out for another design of the same building: what differs, and what rests on it, is taken down,
   and the rest stays as done. `ghost::of` makes the shapes of a design to be seen before any of it is
   built. A receipt joins its operation's undo entry. Spent costs and what is held
-  follow from the completed prefix. A placement's receipt names its element ID, and the live graph
+  follow from the completed prefix. Where material is counted, the plan's timber and stone are taken out
+  of the owner's pack as they are put to it (`World::supplied`), and what is not spent goes back. A placement's receipt names its element ID, and the live graph
   records the actual connections. `blueprint::capture` goes the other way: what a player built by hand in
   a box of the world, as a design without who or where they were. `make/src/design.rs` has a model draw
   one up for a site, first roughly for the player to agree to, then exactly, and otherwise in their words;

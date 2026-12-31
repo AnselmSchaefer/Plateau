@@ -181,6 +181,7 @@ pub fn spawn_visuals(
 
 /// Positions the in-hand carried mesh and the 1:1 translucent landing ghost each frame.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn sync_visuals(
     mut carry: ResMut<CarryState>,
     mut meshes: ResMut<Assets<Mesh>>,

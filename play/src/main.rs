@@ -935,7 +935,7 @@ impl EditCtx<'_> {
     fn take_up(&mut self, player: &Player, id: u32) {
         let world: &World = &self.world.0;
         let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) else { return };
-        let physics = world.carry_physics(id).map_or(phys.clone(), |whole| plateau_engine::cut::ObjectPhysics { world_mass_kg: whole.world_mass_kg, ..phys });
+        let physics = world.carry_physics(id).map_or(phys, |whole| plateau_engine::cut::ObjectPhysics { world_mass_kg: whole.world_mass_kg, ..phys });
         let posed = world.whole_scene(id).and_then(|sc| scene::Posed::new(&sc, pl.transform().rot, &mut self.meshes));
         let held = world.held_by(&self.sculpt.player_id);
         let hold = held.as_ref().and_then(|h| h.hold);

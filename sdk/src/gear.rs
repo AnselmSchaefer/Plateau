@@ -6,7 +6,7 @@ pub use crate::bindings::plateau::region::types::{Deed, Engine, Gear, Grip, Mill
 
 use crate::Point;
 
-impl Default for Gear {
+#[allow(clippy::derivable_impls)] impl Default for Gear {
     fn default() -> Gear {
         Gear { grips: vec![], wears: vec![], edges: vec![], sockets: vec![], plugs: vec![], shafts: vec![], mills: vec![], wheel: None, engine: None }
     }
