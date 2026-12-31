@@ -5,7 +5,8 @@
 //! Told from the solid itself, whatever made it, in its element's frame:
 //!
 //! 1. in from the point hit, through the solid, half way: the limb's middle there;
-//! 2. the plane through that which cuts the least: across the limb, if it goes on so for a way;
+//! 2. the plane through that which cuts the least: across the limb, if it goes on so for a way; what
+//!    ends sooner is the stub of one, and is cut where it leaves what bears it (G75);
 //! 3. all the wood joined to it on either side of that cut, in cells a third as wide as the limb:
 //!    the side that ends first is what comes off, unless the two are joined elsewhere (a ring);
 //! 4. what each piece leaves to the other, in boxes (`support::mask_boxes`), those at the cut halved by
@@ -28,8 +29,17 @@ const MOST: usize = 30_000;
 pub trait Ask: FnMut(&[[f32; 3]]) -> Vec<f32> {}
 impl<F: FnMut(&[[f32; 3]]) -> Vec<f32>> Ask for F {}
 
+/// What a saw finds where it is aimed.
+pub enum Found {
+    Limb(Limb),
+    /// The stub of a limb, so short that nothing of it comes off by itself.
+    Stub,
+}
+
 /// What comes off, and how the two are parted.
 pub struct Limb {
+    /// Whether it is the stub of one, or a limb's last stretch.
+    pub stub: bool,
     /// Across the limb, what comes off on its kept side.
     pub plane: ClipPlane,
     /// What is taken from what stays, and from what comes off.
@@ -139,9 +149,10 @@ fn sections(ask: &mut impl Ask, at: &[([f32; 3], [f32; 3])], r: f32) -> Vec<Opti
         .collect()
 }
 
-/// The section of the limb hit at `hit`, across it, if what is hit there is a limb: something that
-/// goes on for a way about as thick as it is there. `long` is the solid's longest side.
-fn section(ask: &mut impl Ask, hit: [f32; 3], long: f32) -> Option<Section> {
+/// Where to cut what is hit at `hit`: the section of the limb there, across it, if it is one, something
+/// that goes on for a way about as thick as it is there; or those of the stub of one, the first where it
+/// leaves what bears it, the rest farther out (and whether it is one). `long` is the solid's longest side.
+fn section(ask: &mut impl Ask, hit: [f32; 3], long: f32, whole: ClipPlane, all: ([f32; 3], [f32; 3])) -> Option<(Vec<Section>, bool)> {
     let eps = 0.0005 * long;
     let d = ask(&[0, 1, 2].iter().flat_map(|&a| [1.0f32, -1.0].map(|s| { let mut p = hit; p[a] += s * eps; p })).chain([hit]).collect::<Vec<_>>());
     if d[6] > 0.02 * long {
@@ -161,11 +172,55 @@ fn section(ask: &mut impl Ask, hit: [f32; 3], long: f32) -> Option<Section> {
             return None;
         }
     }
-    let r = 0.5 * (t - start);
-    if r < eps {
-        return None;
+    let (mut r, mut deep) = (0.5 * (t - start), 0.5 * (t + start));
+    // Hit at its end, as on the face of a cut, that way goes along it: its middle is as far in as it is
+    // from its sides, where one comes no farther from all of them by going on.
+    const IN: usize = 64;
+    let step = (t - start) / IN as f32;
+    let far: Vec<f32> = ask(&(0..IN).map(|i| along(hit, inwards, start + i as f32 * step)).collect::<Vec<_>>()).into_iter().map(|d| -d).collect();
+    let level = (1..IN).find(|&i| far[i] > 0.0 && (i..IN).take_while(|&j| (j - i) as f32 * step <= far[i]).all(|j| far[j] <= 1.03 * far[i]));
+    let end = level.is_some_and(|i| r > 1.5 * far[i]);
+    if let Some(i) = level.filter(|_| end) {
+        (r, deep) = (far[i], start + i as f32 * step);
     }
-    let p = along(hit, inwards, 0.5 * (t + start));
+    // Hit at an edge, that way goes through its corner only: then from there to wherever one is farthest
+    // from its sides.
+    let through = (r > eps).then(|| across_at(ask, along(hit, inwards, deep), r, end, whole, all)).flatten();
+    // What ends sooner than it is thick may be no stub, but a corner or a knob of the limb that bears it:
+    // that is looked for too, and is no limb where it is all there is to saw through.
+    let short = through.as_ref().is_some_and(|(cuts, stub)| *stub && cuts.len() < 4);
+    if through.is_some() && !short {
+        return through;
+    }
+    let mut deeper = || {
+        let (mut p, mut far) = (along(hit, inwards, start), 0.0);
+        for _ in 0..60 {
+            let d = ask(&[0, 1, 2].iter().flat_map(|&a| [1.0f32, -1.0].map(|s| { let mut q = p; q[a] += s * eps; q })).chain([p]).collect::<Vec<_>>());
+            if far > eps && -d[6] < 1.03 * far {
+                break;
+            }
+            far = -d[6];
+            p = along(p, unit([d[1] - d[0], d[3] - d[2], d[5] - d[4]])?, (0.5 * far).most(eps));
+        }
+        (far > eps).then(|| across_at(ask, p, far, true, whole, all)).flatten()
+    };
+    match (through, deeper()) {
+        (Some(through), Some((cuts, stub))) => {
+            let better = if stub { cuts.len() >= 4 } else { slight(ask, &cuts[0], whole, all) };
+            Some(if better { (cuts, stub) } else { through })
+        }
+        (through, bearer) => bearer.or(through),
+    }
+}
+
+/// Whether the cut `whole` across all of the solid cuts through more than twice as much as `cut` does.
+fn slight(ask: &mut impl Ask, cut: &Section, whole: ClipPlane, all: ([f32; 3], [f32; 3])) -> bool {
+    2.0 * cut.area() * 0.5 * std::f32::consts::TAU / (SPOKES as f32) < sawn_by(ask, whole, all)
+}
+
+/// `section` through `p`, about the middle of what is hit, `r` from its sides; `end` if it was hit at its
+/// end.
+fn across_at(ask: &mut impl Ask, p: [f32; 3], r: f32, end: bool, whole: ClipPlane, all: ([f32; 3], [f32; 3])) -> Option<(Vec<Section>, bool)> {
     // The way that cuts the least, over half of all there are, then nearer about the best.
     let golden = 2.399_963_2f32;
     let ways: Vec<_> = (0..WAYS)
@@ -198,7 +253,63 @@ fn section(ask: &mut impl Ask, hit: [f32; 3], long: f32) -> Option<Section> {
     // Two of its own thicknesses on, to one side at least, it is still about as thick.
     let on: Vec<_> = [1.0f32, 2.0, -1.0, -2.0].iter().map(|k| (along(best.at, best.way, 2.0 * k * mean), best.way)).collect();
     let on: Vec<bool> = sections(ask, &on, 1.5 * mean).into_iter().map(|s| s.is_some_and(|s| s.area() < 2.0 * best.area() && s.area() > 0.2 * best.area())).collect();
-    ((on[0] && on[1]) || (on[2] && on[3])).then_some(best)
+    let mut limb = (on[0] && on[1]) || (on[2] && on[3]);
+    if end || !limb {
+        let (a, b) = (goes_on(ask, &best, 1.0), goes_on(ask, &best, -1.0));
+        let out = match (a.1, b.1) {
+            (Goes::Ends, Goes::Borne) => Some((b.0, a.0)),
+            (Goes::Borne, Goes::Ends) => Some((a.0, b.0)),
+            _ => None,
+        };
+        // (Not where it is all there is to saw through, as at a pillar's top.)
+        if let Some((to_base, to_end)) = out.filter(|_| slight(ask, &best, whole, all)) {
+            return Some((to_base.into_iter().rev().chain([best]).chain(to_end).collect(), true));
+        }
+        limb |= a.1 == Goes::On || b.1 == Goes::On;
+    }
+    limb.then(|| (vec![best], false))
+}
+
+/// How what is cut across somewhere goes on from there: for long, till its end, or till what bears it.
+#[derive(Clone, Copy, PartialEq)]
+enum Goes {
+    On,
+    Ends,
+    Borne,
+}
+
+/// How much of the solid, which is within `all`, the plane `whole` cuts through.
+fn sawn_by(ask: &mut impl Ask, whole: ClipPlane, all: ([f32; 3], [f32; 3])) -> f32 {
+    const ACROSS: usize = 96;
+    let (u, v) = across(whole.normal);
+    let mid = [0, 1, 2].map(|a| 0.5 * (all.0[a] + all.1[a]));
+    let at = along(mid, whole.normal, whole.offset - dot(mid, whole.normal));
+    let wide = [0, 1, 2].map(|a| all.1[a] - all.0[a]);
+    let step = dot(wide, wide).sqrt() / ACROSS as f32;
+    let place = |k: usize| (k as f32 + 0.5 - 0.5 * ACROSS as f32) * step;
+    let pts: Vec<_> = (0..ACROSS * ACROSS).map(|k| along(along(at, u, place(k % ACROSS)), v, place(k / ACROSS))).collect();
+    ask(&pts).into_iter().filter(|d| *d <= 0.0).count() as f32 * step * step
+}
+
+/// The sections of what is cut at `best`, square to it, from there on one way (`sign`) as long as it is
+/// about as thick, and what comes then.
+fn goes_on(ask: &mut impl Ask, best: &Section, sign: f32) -> (Vec<Section>, Goes) {
+    let mean = best.mean();
+    let mut its = Vec::new();
+    let mut at = best.at;
+    for _ in 0..16 {
+        at = along(at, best.way, sign * 0.5 * mean);
+        if ask(&[at])[0] > 0.0 {
+            return (its, Goes::Ends);
+        }
+        let Some(s) = sections(ask, &[(at, best.way)], 1.5 * mean).pop().flatten().filter(|s| s.area() < 1.5 * best.area()) else {
+            return (its, Goes::Borne);
+        };
+        // Along it, should it bend.
+        at = s.middle();
+        its.push(s);
+    }
+    (its, Goes::On)
 }
 
 type Cell = [i32; 3];
@@ -285,17 +396,22 @@ fn follow(ask: &mut impl Ask, cut: &Section, lattice: &mut Lattice) -> Option<(B
 }
 
 /// The limb of a solid that is hit at `hit`, and how it comes off: `None` if what is hit is no limb,
-/// or none that comes off by itself. `lo` and `hi` are the solid's bounds; `stamp` is who saws, in the
-/// element's units.
-pub fn limb(mut ask: impl Ask, lo: [f32; 3], hi: [f32; 3], hit: [f32; 3], stamp: f32) -> Option<Limb> {
+/// or none that comes off by itself. `long` is the solid's longest side, `all` a box that nothing of it
+/// is outside of; `whole` is the cut across all of it there; `stamp` is who saws, in the element's units.
+pub fn limb(mut ask: impl Ask, long: f32, all: ([f32; 3], [f32; 3]), hit: [f32; 3], whole: ClipPlane, stamp: f32) -> Option<Found> {
     let ask = &mut ask;
-    let long = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::most);
-    let cut = section(ask, hit, long)?;
+    let (cuts, stub) = section(ask, hit, long, whole, all)?;
+    let found = cuts.iter().find_map(|cut| parted(ask, cut, long, all, stamp));
+    found.map(|limb| Found::Limb(Limb { stub, ..limb })).or(stub.then_some(Found::Stub))
+}
+
+/// What comes off cut at `cut`, if it does by itself.
+fn parted(ask: &mut impl Ask, cut: &Section, long: f32, all: ([f32; 3], [f32; 3]), stamp: f32) -> Option<Limb> {
     let mut cell = (0.66 * cut.mean()).most(long / 400.0);
     // In cells as fine as there is room for about all that comes off.
     for _ in 0..6 {
         let mut lattice = Lattice { at: cut.at, cell, known: BTreeMap::new() };
-        let (part, up) = follow(ask, &cut, &mut lattice)?;
+        let (part, up) = follow(ask, cut, &mut lattice)?;
         let (mut first, mut last) = ([i32::MAX; 3], [i32::MIN; 3]);
         for c in &part {
             for a in 0..3 {
@@ -310,7 +426,7 @@ pub fn limb(mut ask: impl Ask, lo: [f32; 3], hi: [f32; 3], hit: [f32; 3], stamp:
         }
         let way = if up { cut.way } else { cut.way.map(|c| -c) };
         let plane = ClipPlane::new(way, dot(way, cut.at));
-        return masks(ask, &lattice, &part, first, dims, plane, &cut, (lo, hi), stamp);
+        return masks(ask, &lattice, &part, first, dims, plane, cut, all, stamp);
     }
     None
 }
@@ -324,22 +440,9 @@ fn masks(ask: &mut impl Ask, lattice: &Lattice, part: &BTreeSet<Cell>, first: Ce
         let c = grid.coords(i);
         [0, 1, 2].map(|a| c[a] as i32 + first[a])
     };
-    // How near the solid each cell is, those far from all of it left out four a side at once.
-    let mut near = vec![f32::INFINITY; grid.len()];
-    let blocks: Vec<[usize; 3]> = (0..dims[2]).step_by(4).flat_map(|z| (0..dims[1]).step_by(4).flat_map(move |y| (0..dims[0]).step_by(4).map(move |x| [x, y, z]))).collect();
-    let middles: Vec<_> = blocks.iter().map(|b| [0, 1, 2].map(|a| corner[a] + (b[a] as f32 + 2.0) * cell)).collect();
-    let mut asked = Vec::new();
-    for (b, _) in blocks.iter().zip(ask(&middles)).filter(|(_, d)| *d <= 4.5 * cell) {
-        for (z, y, x) in (0..4).flat_map(|z| (0..4).flat_map(move |y| (0..4).map(move |x| (b[2] + z, b[1] + y, b[0] + x)))) {
-            if x < dims[0] && y < dims[1] && z < dims[2] {
-                asked.push(grid.index([x, y, z]));
-            }
-        }
-    }
-    for (&i, d) in asked.iter().zip(ask(&asked.iter().map(|&i| grid.centre(i)).collect::<Vec<_>>())) {
-        near[i] = d;
-    }
-    // Whose each is: a cell only grazed by the limb is the limb's, where it is next to no other's.
+    // How near the solid each cell is, those far from all of it left out.
+    let (near, asked) = grid.nearness(1.0, ask);
+    // Whose each is, those only grazed too: every cell with any of the solid in it is somebody's.
     let mut labels = vec![0u32; grid.len()];
     for &i in &asked {
         if part.contains(&of(i)) {
@@ -348,64 +451,54 @@ fn masks(ask: &mut impl Ask, lattice: &Lattice, part: &BTreeSet<Cell>, first: Ce
             labels[i] = 1;
         }
     }
-    let mut grazed = Vec::new();
-    for &i in asked.iter().filter(|&&i| labels[i] == 0 && near[i] <= 0.9 * cell) {
-        let mut touches = [false; 3];
-        for n in beside(of(i)) {
-            let n = [0, 1, 2].map(|a| n[a] - first[a]);
-            if (0..3).all(|a| n[a] >= 0 && (n[a] as usize) < dims[a]) {
-                touches[labels[grid.index(n.map(|c| c as usize))] as usize] = true;
-            }
-        }
-        if touches[PART as usize] && !touches[1] {
-            grazed.push(i);
-        }
-    }
-    for i in grazed {
-        labels[i] = PART;
+    grid.share_out(&mut labels, &near);
+    // The outermost cells are the one's that stays, and so is all beyond them.
+    let edge: Vec<bool> = (0..grid.len()).map(|i| (0..3).any(|a| [0, dims[a] - 1].contains(&grid.coords(i)[a]))).collect();
+    for i in (0..labels.len()).filter(|&i| edge[i]) {
+        labels[i] = labels[i].min(1);
     }
     for (i, l) in labels.iter().enumerate() {
         grid.solid[i] = *l != 0;
     }
-    // At the cut the plane says what goes: the boxes there may reach beyond it, and take nothing there.
+    // About the cut the plane says whose each point is, not the cell it is in; but for what is on the
+    // other's side of it and not at it, as a trunk beside its bough.
     let wide = 1.6 * cut.widest() + 2.0 * cell;
-    let place = |i: usize| {
-        let c = grid.centre(i);
-        let v = [0, 1, 2].map(|a| c[a] - cut.at[a]);
-        let s = dot(v, plane.normal);
-        (s, (dot(v, v) - s * s).most(0.0).sqrt())
-    };
-    let at_cut: Vec<bool> = (0..grid.len()).map(|i| labels[i] != 0 && { let (s, r) = place(i); r <= wide && s.abs() <= 3.0 * cell }).collect();
+    let reach = 0.867 * cell;
+    let off: Vec<f32> = (0..grid.len()).map(|i| dot([0, 1, 2].map(|a| grid.centre(i)[a] - cut.at[a]), plane.normal)).collect();
+    let at_cut: Vec<bool> = (0..grid.len())
+        .map(|i| {
+            let v = [0, 1, 2].map(|a| grid.centre(i)[a] - cut.at[a]);
+            let aside = (dot(v, v) - off[i] * off[i]).most(0.0).sqrt();
+            labels[i] != 0 && !edge[i] && aside <= wide && off[i].abs() <= 3.0 * cell && ((labels[i] == PART) == (off[i] > 0.0) || off[i].abs() <= reach)
+        })
+        .collect();
+    // What is taken from the one that is not `from`: all that is `from`'s.
     let taken = |from: u32| -> Option<Vec<Edit>> {
-        let to = 3 - from;
-        let keeps = if from == PART { plane.flipped() } else { plane };
-        let mut out = Vec::new();
+        const TAKE: u32 = 1;
+        const KEEP: u32 = 2;
+        let (halves, side) = if from == PART { (plane.flipped(), 1.0) } else { (plane, -1.0) };
+        // How far on the side taken each cell at the cut is.
+        let beyond = |i: usize| side * off[i];
+        let boxes = |what: Vec<u32>| -> Option<Vec<Edit>> {
+            if !what.contains(&TAKE) {
+                return Some(Vec::new());
+            }
+            // With nothing to keep in sight, one box does.
+            if what.contains(&KEEP) { mask_boxes(&grid, &what, |l| l == TAKE, stamp) } else { Some(vec![all_of(&grid, &what, TAKE, stamp)?]) }
+        };
+        let each = |of: &dyn Fn(usize) -> u32| (0..labels.len()).map(|i| if labels[i] == 0 { 0 } else { of(i) }).collect::<Vec<_>>();
         // First what is taken at the cut, halved by it: what is kept there is on its other side.
-        let (mut some, mut far) = (labels.clone(), labels.clone());
-        for i in 0..labels.len() {
-            let mine = labels[i] == from;
-            if at_cut[i] {
-                // (What is kept and yet on the side taken, as a trunk beside its bough, stays in the way.)
-                if mine { far[i] = 0 } else if (place(i).0 > 0.0) == (to == PART) { some[i] = 0 }
-            } else if mine {
-                some[i] = 0;
-            }
+        let mut out = boxes(each(&|i| match (at_cut[i], labels[i] == from) {
+            (true, _) => if beyond(i) > -reach { TAKE } else { 0 },
+            (false, mine) => if mine { 0 } else { KEEP },
+        }))?;
+        for e in &mut out {
+            e.cut = Some(halves);
         }
-        if some.contains(&from) {
-            // With nothing else to keep in sight, one box does.
-            let boxes = if some.contains(&to) { mask_boxes(&grid, &some, |l| l == from, stamp)? } else { vec![all_of(&grid, &some, from, stamp)?] };
-            for mut e in boxes {
-                if let Shape::Box { half, .. } = e.shape {
-                    e.shape = Shape::Box { half, round: 0.0 };
-                }
-                e.cut = Some(keeps);
-                out.push(e);
-            }
-        }
-        if far.contains(&from) {
-            let boxes = if far.contains(&to) { mask_boxes(&grid, &far, |l| l == from, stamp)? } else { vec![all_of(&grid, &far, from, stamp)?] };
-            out.extend(boxes.into_iter().map(all));
-        }
+        out.extend(boxes(each(&|i| match (at_cut[i], labels[i] == from) {
+            (true, _) => if beyond(i) < reach { KEEP } else { 0 },
+            (false, mine) => if mine { TAKE } else { KEEP },
+        }))?.into_iter().map(all));
         Some(out)
     };
     let for_rest = taken(PART)?;
@@ -417,7 +510,7 @@ fn masks(ask: &mut impl Ask, lattice: &Lattice, part: &BTreeSet<Cell>, first: Ce
     for k in 0..3 {
         for beyond in [false, true] {
             let (mut l, mut h) = (lo, hi);
-            // (A cell over what was looked at, where nothing of what comes off is: with none, a skin was left.)
+            // (The outermost cells of what was looked at too: with none, a skin was left.)
             if beyond { l[k] = b[k] - cell } else { h[k] = a[k] + cell }
             if h[k] > l[k] {
                 let half = [0, 1, 2].map(|k| 0.5 * (h[k] - l[k]));
@@ -426,7 +519,7 @@ fn masks(ask: &mut impl Ask, lattice: &Lattice, part: &BTreeSet<Cell>, first: Ce
         }
         (lo[k], hi[k]) = (lo[k].most(a[k]), hi[k].least(b[k]));
     }
-    Some(Limb { plane, for_rest, for_part, grid, labels })
+    Some(Limb { stub: false, plane, for_rest, for_part, grid, labels })
 }
 
 /// `e`, a box of a mask, taken whole: beneath a plane above all of it. (What has a plane parted two

@@ -521,6 +521,24 @@ fn dressed(placed: &PlacedElement, scene: Scene, sdf: Option<&MeshSdf>, carving:
     }
 }
 
+/// What `pl` weighs and how far it reaches: `base`, that of its scene `whole` (uncarved), less what its
+/// edits took. Its body is counted; a part that moves (a door's leaf) is there whole, or gone with the
+/// wood it is fastened to.
+fn weighed(pl: &PlacedElement, base: ObjectPhysics, sdf: Option<&MeshSdf>, whole: &Scene) -> ObjectPhysics {
+    let Some(sdf) = sdf.filter(|_| !pl.local_edits.is_empty()) else { return base };
+    let only = |scene: &Scene, moves: bool| {
+        let instances: Vec<_> = scene.instances.iter().filter(|i| i.solid && scene.moves(i) == moves).copied().collect();
+        (!instances.is_empty()).then(|| ObjectPhysics::compute(&Scene { meshes: scene.meshes.clone(), instances, lights: Vec::new() }, pl.scale))
+    };
+    if !whole.instances.iter().any(|i| i.solid && whole.moves(i)) {
+        return ObjectPhysics::compute_edited(base, sdf, &pl.local_edits, pl.scale);
+    }
+    let Some(body) = only(whole, false) else { return base };
+    let left = ObjectPhysics::compute_edited(body, sdf, &pl.local_edits, pl.scale);
+    let moving = only(carve_parts(whole, sdf, &pl.local_edits).as_ref().unwrap_or(whole), true);
+    ObjectPhysics { rooted: base.rooted, solid_triangles: base.solid_triangles, dominant_material: base.dominant_material, material_mask: base.material_mask | left.material_mask, ..moving.map_or(left, |m| left.with(&m, pl.scale)) }
+}
+
 type PromotedKey = (String, u64, Vec<u32>, Vec<[u32; 4]>, Vec<u32>);
 
 fn promoted_key(module: &str, seed: u64, params: &[f32], clips: &[ClipPlane], limits: &[u32]) -> PromotedKey {
@@ -1632,10 +1650,7 @@ impl ElementRuntime {
         l.placed = pl.clone();
         l.base_physics = base_physics;
         l.mesh_sdf = mesh_sdf;
-        l.physics = match &l.mesh_sdf {
-            Some(sdf) if !pl.local_edits.is_empty() => ObjectPhysics::compute_edited(base_physics, sdf, &pl.local_edits, pl.scale),
-            _ => base_physics,
-        };
+        l.physics = weighed(pl, base_physics, l.mesh_sdf.as_deref(), &local);
         l.carving = carving.filter(|_| pl.is_promoted());
         (l.local_scene, l.whole) = dressed(pl, local, l.mesh_sdf.as_deref(), l.carving.as_ref());
         world.add_layer_filtered(pl.id, &l.local_scene, Some(tf), l.skip_solid());
@@ -1756,10 +1771,7 @@ impl ElementRuntime {
         } else {
             mesh_sdf
         };
-        let physics = match &mesh_sdf {
-            Some(sdf) if !placed.local_edits.is_empty() => ObjectPhysics::compute_edited(base_physics, sdf, &placed.local_edits, placed.scale),
-            _ => base_physics,
-        };
+        let physics = weighed(&placed, base_physics, mesh_sdf.as_deref(), &clipped);
         let affordances = revalidate_affordances(
             &raw_affordances,
             &placed.clips,
@@ -1915,10 +1927,7 @@ impl ElementRuntime {
             if !pl.local_edits.is_empty() && l.mesh_sdf.is_none() {
                 l.mesh_sdf = MeshSdf::from_solid_scene(&l.local_scene).map(Arc::new);
             }
-            l.physics = match &l.mesh_sdf {
-                Some(sdf) if !pl.local_edits.is_empty() => ObjectPhysics::compute_edited(l.base_physics, sdf, &pl.local_edits, pl.scale),
-                _ => l.base_physics,
-            };
+            l.physics = weighed(pl, l.base_physics, l.mesh_sdf.as_deref(), l.whole.as_deref().unwrap_or(&l.local_scene));
             l.affordances = revalidate_affordances(
                 &l.raw_affordances,
                 &l.placed.clips,
@@ -1993,11 +2002,9 @@ impl ElementRuntime {
         l.placed.set_transform(tf);
         let tf = l.placed.transform();
         if scale_changed {
-            l.base_physics = ObjectPhysics::compute(&l.local_scene, l.placed.scale);
-            l.physics = match &l.mesh_sdf {
-                Some(sdf) if !l.placed.local_edits.is_empty() => ObjectPhysics::compute_edited(l.base_physics, sdf, &l.placed.local_edits, l.placed.scale),
-                _ => l.base_physics,
-            };
+            let whole = l.whole.as_deref().unwrap_or(&l.local_scene);
+            l.base_physics = ObjectPhysics::compute(whole, l.placed.scale);
+            l.physics = weighed(&l.placed, l.base_physics, l.mesh_sdf.as_deref(), whole);
         }
         if !l.held {
             world.readd_layer(id, &l.local_scene, tf, l.skip_solid());
@@ -2014,11 +2021,9 @@ impl ElementRuntime {
         (l.placed.pos, l.placed.yaw, l.placed.rot, l.placed.scale) = (record.pos, record.yaw, record.rot, record.scale);
         let tf = l.placed.transform();
         if scale_changed {
-            l.base_physics = ObjectPhysics::compute(&l.local_scene, l.placed.scale);
-            l.physics = match &l.mesh_sdf {
-                Some(sdf) if !l.placed.local_edits.is_empty() => ObjectPhysics::compute_edited(l.base_physics, sdf, &l.placed.local_edits, l.placed.scale),
-                _ => l.base_physics,
-            };
+            let whole = l.whole.as_deref().unwrap_or(&l.local_scene);
+            l.base_physics = ObjectPhysics::compute(whole, l.placed.scale);
+            l.physics = weighed(&l.placed, l.base_physics, l.mesh_sdf.as_deref(), whole);
         }
         if !l.held {
             world.relocate_layer_fast(record.id, &l.local_scene, tf, l.skip_solid());

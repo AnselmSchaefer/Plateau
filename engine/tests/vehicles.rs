@@ -834,6 +834,42 @@ fn fly_for(world: &mut World, body: &mut Body, id: u32, n: u32, axes: [f32; 3], 
     }
 }
 
+/// Whatever drives on wheels, put on the lawn turned each way, so that some creep back as the ground falls:
+/// at full throttle it gets going (two cars on a shared lawn crept back at full throttle for good, found by
+/// `net/tests/together.rs`, 2026-12-31).
+#[test]
+fn what_creeps_back_gets_going() {
+    let mut driven = std::collections::BTreeSet::new();
+    let mut stuck = Vec::new();
+    for el in open(garden()).catalog.discover() {
+        for (k, at) in (0..8).flat_map(|k| [[38.0, 48.0], [47.0, 45.3]].map(|at| (k, at))) {
+            let mut world = open(garden());
+            let mut body = Body::standing(&mut world.combined(), [36.0, 3.0, 50.0], PERSON).unwrap();
+            let ground = world.ground_height(at[0], at[1]).unwrap();
+            let put = Action::Place { module: el.module.clone(), pos: [at[0], ground, at[1]], yaw: k as f32 * 0.5 * FRAC_PI_2, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() };
+            let Outcome::Done(done) = act(&mut world, LOCAL_PLAYER, &mut body, put) else { continue };
+            let id = done.added[0];
+            let Some(parts) = world.runtime.parts_of(id).cloned() else { break };
+            let wheels = parts.parts.iter().enumerate().any(|(k, p)| p.kind == PartKind::Wheel && parts.motors_of(k).next().is_some());
+            let seat = world.runtime.affordances_of(id).and_then(|a| a.controls.first().and_then(|c| c.seat));
+            let (true, Some(seat)) = (wheels, seat) else { break };
+            sit(&mut world, &mut body, id, seat);
+            // Let go of, it creeps the way the ground falls.
+            drive_for(&mut world, &mut body, id, 40, |_, _| vec![0.0, 0.0], |_, _| {});
+            let from = pos(&world, id);
+            drive_for(&mut world, &mut body, id, 60, |_, _| vec![1.0, 0.0], |_, _| {});
+            let to = pos(&world, id);
+            let gone = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+            if gone < 0.5 {
+                stuck.push(format!("{} at {at:?}, turned {k} eighths: {gone:.3} m in a second", el.name));
+            }
+            driven.insert(el.name.clone());
+        }
+    }
+    println!("{driven:?}");
+    assert!(driven.len() >= 2 && stuck.is_empty(), "of {driven:?}: {stuck:#?}");
+}
+
 #[test]
 fn a_jet_kart_is_pushed_by_its_jet_and_its_free_wheels_only_roll() {
     let mut world = open(garden());

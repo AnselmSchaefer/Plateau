@@ -6,6 +6,7 @@ mod guest;
 
 use std::path::PathBuf;
 use plateau_engine::body::Body;
+use plateau_engine::compose::PlacedElement;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Kind, Node, Relation};
 use plateau_engine::live::feet::New;
@@ -266,14 +267,21 @@ fn the_complete_trunk_branch_stump_and_root_sequence_and_resprouting() {
     assert!(world.life(collar).is_none(), "detached stump collar is inert");
     assert_eq!(world.find(roots).unwrap().local_edits.len(), hollow_edits, "2 cm hollow survives root cut");
 
-    // Move collar and any nearby loose wood well clear of the roots so coppice shoot space is unobstructed.
+    // Move collar and any nearby loose wood well clear of the roots so coppice shoot space is unobstructed
+    // (near by where its wood lies: a crown's own middle, its tree's foot, is metres from it).
+    let near = |world: &World, p: &PlacedElement| {
+        let phys = world.physics_of(p.id).unwrap();
+        let (lo, hi) = p.transform().world_bounds(plateau_engine::ElementBounds { lo: phys.local_lo, hi: phys.local_hi, blend: 0.0 });
+        let off = |a: usize, at: f32| (lo[a] - at).max(at - hi[a]).max(0.0);
+        off(0, WET[0]).hypot(off(2, WET[2])) < 1.2
+    };
     let nearby_loose: Vec<u32> = world
         .placed
         .iter()
         .filter(|p| {
             p.id != roots
                 && world.footing(p.id) == Some(Footing::Loose)
-                && (p.pos[0] - WET[0]).hypot(p.pos[2] - WET[2]) < 2.2
+                && near(&world, p)
         })
         .map(|p| p.id)
         .collect();

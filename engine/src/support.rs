@@ -127,6 +127,68 @@ impl Grid {
         (0..labels.len().min(self.len())).filter(|&i| labels[i] != 0).min_by(|&a, &b| d2(a).total_cmp(&d2(b)).then(a.cmp(&b))).map_or(0, |i| labels[i])
     }
 
+    /// How near the solid each cell's centre is, by `ask` (signed distances to it at points of the
+    /// element's frame, never too long): those surely farther than `far` cells from all of it left out,
+    /// four a side at once, at infinity. And which were asked.
+    pub fn nearness(&self, far: f32, ask: &mut dyn FnMut(&[[f32; 3]]) -> Vec<f32>) -> (Vec<f32>, Vec<usize>) {
+        let dims = self.dims;
+        let mut near = vec![f32::INFINITY; self.len()];
+        let blocks: Vec<[usize; 3]> = (0..dims[2]).step_by(4).flat_map(|z| (0..dims[1]).step_by(4).flat_map(move |y| (0..dims[0]).step_by(4).map(move |x| [x, y, z]))).collect();
+        let middles: Vec<_> = blocks.iter().map(|b| [0, 1, 2].map(|a| self.lo[a] + (b[a] as f32 + 2.0) * self.cell)).collect();
+        let mut asked = Vec::new();
+        for (b, _) in blocks.iter().zip(ask(&middles)).filter(|(_, d)| *d <= (far + 3.5) * self.cell) {
+            for (z, y, x) in (0..4).flat_map(|z| (0..4).flat_map(move |y| (0..4).map(move |x| (b[2] + z, b[1] + y, b[0] + x)))) {
+                if x < dims[0] && y < dims[1] && z < dims[2] {
+                    asked.push(self.index([x, y, z]));
+                }
+            }
+        }
+        for (&i, d) in asked.iter().zip(ask(&asked.iter().map(|&i| self.centre(i)).collect::<Vec<_>>())) {
+            near[i] = d;
+        }
+        (near, asked)
+    }
+
+    /// Gives every cell that may hold any of the solid, by how `near` it is (`nearness`), to one of the
+    /// parts in `labels`: that of the cells it is next to, from those outwards, or else the nearest's.
+    /// So each bit of the solid, thinner than a cell too, is somebody's.
+    pub fn share_out(&self, labels: &mut [u32], near: &[f32]) {
+        let holds = |i: usize| near[i] <= 0.867 * self.cell;
+        let beside = |i: usize| {
+            let c = self.coords(i);
+            (0..27usize).filter(|k| *k != 13).filter_map(move |k| {
+                let step = [k % 3, k / 3 % 3, k / 9];
+                let mut n = c;
+                for a in 0..3 {
+                    n[a] = (c[a] + step[a]).checked_sub(1).filter(|v| *v < self.dims[a])?;
+                }
+                // By a face, an edge or a corner.
+                Some((self.index(n), 4 >> step.iter().filter(|s| **s != 1).count().saturating_sub(1)))
+            })
+        };
+        let mut next: BTreeSet<usize> = (0..labels.len()).filter(|&i| labels[i] != 0).flat_map(beside).map(|(j, _)| j).filter(|&j| labels[j] == 0 && holds(j)).collect();
+        while !next.is_empty() {
+            let given: Vec<(usize, u32)> = next
+                .iter()
+                .map(|&i| {
+                    let mut by: BTreeMap<u32, u32> = BTreeMap::new();
+                    for (j, w) in beside(i).filter(|(j, _)| labels[*j] != 0) {
+                        *by.entry(labels[j]).or_default() += w;
+                    }
+                    (i, by.into_iter().max_by_key(|&(l, w)| (w, std::cmp::Reverse(l))).map_or(0, |(l, _)| l))
+                })
+                .collect();
+            for &(i, l) in &given {
+                labels[i] = l;
+            }
+            next = given.iter().flat_map(|&(i, _)| beside(i)).map(|(j, _)| j).filter(|&j| labels[j] == 0 && holds(j)).collect();
+        }
+        let apart: Vec<(usize, u32)> = (0..labels.len()).filter(|&i| labels[i] == 0 && holds(i)).map(|i| (i, self.part_at(labels, self.centre(i)))).collect();
+        for (i, l) in apart {
+            labels[i] = l;
+        }
+    }
+
     /// The solid cells joined face to face: each cell's part (0 for empty, else from 1), and how
     /// many parts. Parts are numbered in the order their first cell comes.
     pub fn parts(&self) -> (Vec<u32>, u32) {
@@ -318,24 +380,22 @@ pub fn separating_plane(grid: &Grid, labels: &[u32], part: u32, up: [f32; 3]) ->
     best.map(|(_, p)| p)
 }
 
-/// Element-local `Op::Carve` boxes (`Shape::Box`, `blend = 0`) that remove every solid cell matching
-/// `remove` (and any surface skin up to a quarter of a cell outside it) while leaving every other
-/// solid cell untouched: used when no single `separating_plane` parts two components (interlocking
-/// or ring-cut pieces).
+/// Element-local `Op::Carve` boxes (`Shape::Box`, `blend = 0`) that take every cell whose label is to be
+/// removed (`remove`) and nothing of any other: used when no single `separating_plane` parts two
+/// components (interlocking or ring-cut pieces), and to saw a limb off (`limb`).
 ///
-/// Empty cells not 26-adjacent to any kept solid cell are "don't-care" and merged into large slabs,
-/// so a ring cut typically needs only a handful of boxes. Each box is padded by `0.30 * cell` with
-/// matching corner rounding (the exact Minkowski sum of the cell union with a ball of radius
-/// `0.30 * cell`), which clears all skin up to `0.25 * cell` outside removed cells while staying at
-/// least `0.407 * cell` clear of even a diagonally adjacent kept cell's centre. Returns `None` if
-/// either side is empty or the cover would exceed `MAX_MASK_BOXES`.
+/// Every cell with any of the solid in it has a label (`Grid::share_out`), and the boxes end at the
+/// cells' faces. So the boxes for either side, each the other's, leave each bit of the solid to one of
+/// the two. (With boxes padded instead, what was too thin for the cells to see stayed with both: hand
+/// test, G72.) Cells without one are in nobody's way and are merged into large slabs, so a ring cut
+/// needs few boxes. Returns `None` if either side is empty or the cover would exceed `MAX_MASK_BOXES`.
 pub fn mask_boxes(grid: &Grid, labels: &[u32], remove: impl Fn(u32) -> bool, stamp_size: f32) -> Option<Vec<Edit>> {
     let [nx, ny, nz] = grid.dims;
     let total = grid.len();
     if labels.len() != total || total == 0 {
         return None;
     }
-    let mut is_keep = vec![false; total];
+    let mut blocked = vec![false; total];
     let mut uncovered = vec![false; total];
     let (mut any_keep, mut any_remove) = (false, false);
     for (i, &l) in labels.iter().enumerate() {
@@ -346,49 +406,12 @@ pub fn mask_boxes(grid: &Grid, labels: &[u32], remove: impl Fn(u32) -> bool, sta
             uncovered[i] = true;
             any_remove = true;
         } else {
-            is_keep[i] = true;
+            blocked[i] = true;
             any_keep = true;
         }
     }
     if !any_keep || !any_remove {
         return None;
-    }
-
-    // A cell may not enter any carve box if it is a kept solid cell, or an empty cell 26-adjacent
-    // to a kept solid cell (so padding a box by 0.30 * cell never shaves a kept face). Removed
-    // solid cells are never blocked, so every one is guaranteed coverable.
-    let mut blocked = is_keep.clone();
-    for z in 0..nz {
-        for y in 0..ny {
-            for x in 0..nx {
-                let i = grid.index([x, y, z]);
-                if !is_keep[i] {
-                    continue;
-                }
-                for dz in -1isize..=1 {
-                    let nz_i = z as isize + dz;
-                    if nz_i < 0 || nz_i as usize >= nz {
-                        continue;
-                    }
-                    for dy in -1isize..=1 {
-                        let ny_i = y as isize + dy;
-                        if ny_i < 0 || ny_i as usize >= ny {
-                            continue;
-                        }
-                        for dx in -1isize..=1 {
-                            let nx_i = x as isize + dx;
-                            if nx_i < 0 || nx_i as usize >= nx {
-                                continue;
-                            }
-                            let j = grid.index([nx_i as usize, ny_i as usize, nz_i as usize]);
-                            if labels[j] == 0 {
-                                blocked[j] = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // 3D prefix sum over `blocked` for O(1) box emptiness checks (`i32` avoids unsigned underflow
@@ -424,24 +447,13 @@ pub fn mask_boxes(grid: &Grid, labels: &[u32], remove: impl Fn(u32) -> bool, sta
     };
 
     const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-    let pad = 0.30 * grid.cell;
-    let stamp = stamp_size.most(1e-4);
-    let mut boxes = Vec::new();
-    let mut scan = 0usize;
-
-    while scan < total {
-        if !uncovered[scan] {
-            scan += 1;
-            continue;
-        }
-        if boxes.len() >= MAX_MASK_BOXES {
-            return None;
-        }
-        let seed = grid.coords(scan);
+    let mut boxes: Vec<([usize; 3], [usize; 3])> = Vec::new();
+    // The box from `lo` to `hi` grown as far as nothing is in its way, whichever way of growing it takes
+    // the most cells not yet taken.
+    let grown = |from: ([usize; 3], [usize; 3]), uncovered: &[bool]| {
         let mut candidates: Vec<([usize; 3], [usize; 3])> = Vec::with_capacity(6);
         for order in ORDERS {
-            let mut lo = seed;
-            let mut hi = [seed[0] + 1, seed[1] + 1, seed[2] + 1];
+            let (mut lo, mut hi) = from;
             for a in order {
                 while lo[a] > 0 {
                     let mut try_lo = lo;
@@ -464,41 +476,58 @@ pub fn mask_boxes(grid: &Grid, labels: &[u32], remove: impl Fn(u32) -> bool, sta
                 candidates.push((lo, hi));
             }
         }
-        let (mut best_lo, mut best_hi) = candidates[0];
+        let mut best = candidates[0];
         let mut best_score = (0usize, 0usize);
         for (lo, hi) in candidates {
-            let mut covered = 0usize;
-            for z in lo[2]..hi[2] {
-                for y in lo[1]..hi[1] {
-                    for x in lo[0]..hi[0] {
-                        if uncovered[grid.index([x, y, z])] {
-                            covered += 1;
-                        }
-                    }
-                }
-            }
+            let row = |z: usize, y: usize| uncovered[grid.index([lo[0], y, z])..grid.index([lo[0], y, z]) + hi[0] - lo[0]].iter().filter(|u| **u).count();
+            let covered = (lo[2]..hi[2]).flat_map(|z| (lo[1]..hi[1]).map(move |y| (z, y))).map(|(z, y)| row(z, y)).sum::<usize>();
             let vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
             if (covered, vol) > best_score {
                 best_score = (covered, vol);
-                best_lo = lo;
-                best_hi = hi;
+                best = (lo, hi);
             }
         }
-        for z in best_lo[2]..best_hi[2] {
-            for y in best_lo[1]..best_hi[1] {
-                for x in best_lo[0]..best_hi[0] {
-                    uncovered[grid.index([x, y, z])] = false;
-                }
-            }
+        best
+    };
+    let removed = uncovered.clone();
+    for i in 0..total {
+        if !uncovered[i] {
+            continue;
         }
-        let bmin = [0, 1, 2].map(|a| grid.lo[a] + best_lo[a] as f32 * grid.cell);
-        let bmax = [0, 1, 2].map(|a| grid.lo[a] + best_hi[a] as f32 * grid.cell);
-        let center = [0, 1, 2].map(|a| 0.5 * (bmin[a] + bmax[a]));
-        let half = [0, 1, 2].map(|a| 0.5 * (bmax[a] - bmin[a]) + pad);
-        boxes.push(Edit::carve(Shape::Box { half, round: pad }, center, 0.0, None, stamp));
+        if boxes.len() >= MAX_MASK_BOXES {
+            return None;
+        }
+        let c = grid.coords(i);
+        let (lo, hi) = grown((c, c.map(|v| v + 1)), &uncovered);
+        for (z, y) in (lo[2]..hi[2]).flat_map(|z| (lo[1]..hi[1]).map(move |y| (z, y))) {
+            let row = grid.index([lo[0], y, z]);
+            uncovered[row..row + hi[0] - lo[0]].fill(false);
+        }
+        boxes.push((lo, hi));
     }
-
-    Some(boxes)
+    // Where two boxes only meet, what they took is as if there still, a sheet without thickness: a point
+    // there is no way from open. So cells side by side that are all taken are all in one box.
+    for step in [[1, 1, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+        for i in (0..total).filter(|&i| !blocked[i]) {
+            let lo = grid.coords(i);
+            let hi = [0, 1, 2].map(|a| lo[a] + step[a] + 1);
+            let some = || (lo[2]..hi[2]).any(|z| (lo[1]..hi[1]).any(|y| (lo[0]..hi[0]).any(|x| removed[grid.index([x, y, z])])));
+            if (0..3).any(|a| hi[a] > grid.dims[a]) || !some() || has_blocked(lo, hi) || boxes.iter().any(|(l, h)| (0..3).all(|a| l[a] <= lo[a] && h[a] >= hi[a])) {
+                continue;
+            }
+            if boxes.len() >= MAX_MASK_BOXES {
+                break;
+            }
+            boxes.push(grown((lo, hi), &removed));
+        }
+    }
+    let stamp = stamp_size.most(1e-4);
+    let edit = |(lo, hi): ([usize; 3], [usize; 3])| {
+        let (lo, hi) = (lo.map(|v| v as f32), hi.map(|v| v as f32));
+        let center = [0, 1, 2].map(|a| grid.lo[a] + 0.5 * (lo[a] + hi[a]) * grid.cell);
+        Edit::carve(Shape::Box { half: [0, 1, 2].map(|a| 0.5 * (hi[a] - lo[a]) * grid.cell), round: 0.0 }, center, 0.0, None, stamp)
+    };
+    Some(boxes.into_iter().map(edit).collect())
 }
 
 /// How a mass at `com` stands over the points `points` that hold it, all seen from above as (x, z):
@@ -639,20 +668,51 @@ mod tests {
                 e.validate().unwrap();
             }
         }
-        // Every removed cell is deeply carved; every kept cell stays untouched.
+        // Every removed cell is carved whole; every kept cell stays untouched, to its corners.
         for (i, &l) in labels.iter().enumerate() {
             if l == 0 {
                 continue;
             }
-            let p = g.centre(i);
-            let min_d = |boxes: &[Edit]| boxes.iter().map(|e| e.distance(p)).fold(f32::INFINITY, f32::min);
-            if l == island {
-                assert!(min_d(&for_ring) <= -0.5 * g.cell, "island cell carved from ring");
-                assert!(min_d(&for_island) > 0.25 * g.cell, "island cell kept in island");
-            } else {
-                assert!(min_d(&for_ring) > 0.25 * g.cell, "ring cell kept in ring");
-                assert!(min_d(&for_island) <= -0.5 * g.cell, "ring cell carved from island");
+            let taken = |boxes: &[Edit], p: [f32; 3]| boxes.iter().any(|e| e.distance(p) < 0.0);
+            let c = g.centre(i);
+            for corner in 0..8 {
+                let p = [0, 1, 2].map(|a| c[a] + if corner >> a & 1 == 0 { -0.49 } else { 0.49 } * g.cell);
+                assert_eq!((taken(&for_ring, p), taken(&for_island, p)), (l == island, l != island), "cell {i}");
             }
+            // Among cells all taken no two boxes only meet: a corner of eight is a cell deep in one.
+            let at = g.coords(i);
+            for (boxes, takes_island) in [(&for_ring, true), (&for_island, false)] {
+                let round = (0..8).map(|k| labels[g.index([0, 1, 2].map(|a| at[a] + (k >> a & 1)))]);
+                if (l == island) == takes_island && round.into_iter().all(|x| x == 0 || (x == island) == takes_island) {
+                    let p = c.map(|v| v + 0.5 * g.cell);
+                    assert!(boxes.iter().any(|e| e.distance(p) < -0.99 * g.cell), "by cell {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whatever_is_too_thin_for_the_cells_is_one_part_s_only() {
+        // Two posts, and on each a thorn a tenth of a cell thick that reaches past the other's side.
+        let solid = |p: &[f32; 3]| {
+            let bar = |lo: [f32; 3], hi: [f32; 3]| (0..3).map(|a| (lo[a] - p[a]).most(p[a] - hi[a])).fold(f32::NEG_INFINITY, f32::most);
+            let post = |x: f32| bar([x, 0.0, 0.0], [x + 0.6, 2.0, 0.6]);
+            post(0.0).least(post(1.4)).least(bar([0.5, 0.93, 0.93], [1.9, 0.95, 0.95])).least(bar([0.5, 0.9, 0.3], [0.55, 0.95, 0.95]))
+        };
+        let mut g = Grid::over([0.0; 3], [2.0, 2.0, 1.0], 12).unwrap();
+        for i in 0..g.len() {
+            g.solid[i] = solid(&g.centre(i)) <= 0.0;
+        }
+        let (mut labels, n) = g.parts();
+        assert_eq!(n, 2, "the thorn is not seen");
+        let mut ask = |pts: &[[f32; 3]]| pts.iter().map(solid).collect::<Vec<_>>();
+        let (near, _) = g.nearness(1.0, &mut ask);
+        g.share_out(&mut labels, &near);
+        let boxes = [1, 2].map(|l| mask_boxes(&g, &labels, |x| x == l, g.cell).unwrap());
+        for k in 0..400 {
+            let p = [0.5 + 1.4 * (k as f32 + 0.5) / 400.0, 0.94, 0.94];
+            let left = boxes.iter().filter(|b| b.iter().all(|e| e.distance(p) > 0.0)).count();
+            assert_eq!(left, 1, "at {p:?}");
         }
     }
 }

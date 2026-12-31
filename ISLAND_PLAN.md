@@ -16,6 +16,30 @@ dig a secret room with a shovel. They save the design for someone else's hillsid
 the growing oak and the [Hobbit house](#the-hobbit-house) in a playable world
 before calling the architecture complete.
 
+## Where it stands and what comes next (agreed with the user, 2026-12-30)
+
+I0 to I4 are in `main`. I5 is built and was never merged: branch `island-i5`, pull request #55, open since
+2026-12-25. The hand test of I0 to I4 and its fixes came in between ([fix plan](docs/FIX_PLAN.md)). The order from here:
+
+1. Group 9 of the fix plan (sawing), done 2026-12-31. It mends how things are cut apart, and I5 builds on that.
+2. [Bring in I5](#i5--an-ecosystem-of-independently-authored-objects), then the user tries it by hand.
+3. Groups 10 to 13 of the fix plan.
+4. Talk with the user about the ideas from the hand test ([fix plan, "Afterwards"](docs/FIX_PLAN.md#afterwards)) and
+   write what follows here anew.
+5. Digging by an outline: the player outlines the dig, the AI digs. It takes the place of the brush (`B`) and is the
+   first, small part of [I9](#i9--large-construction-projects), at one site.
+6. [I7](#i7--shared-gallery-and-a-second-player), the shared Gallery, with the standards for categories of things. First:
+   an entry must go on working when the engine changes.
+7. [I8](#i8--a-forest-that-fits-the-island), the forest.
+8. The rest of I9: tunnels and projects over several plots.
+
+[I6](#i6--optional-blender-workflow) (Blender) is set aside: it is optional, and nothing waits for it.
+
+**A held shovel digs only in the steps of a design**, never freely (the user, 2026-12-30). Free digging would bring
+back the loose fragments for which the brush goes from players. Where the text below has a player dig by hand, this holds.
+
+The "ideas" I1 to I5 in [HAND_FINDINGS.md](docs/HAND_FINDINGS.md) are other things than the milestones I1 to I5 here.
+
 ## Release map
 
 | Playable result | Required milestones | Proof |
@@ -1762,9 +1786,24 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 
 ### I5 · An ecosystem of independently authored objects
 
-**To be looked at again before it is begun (2026-12-26):** things are built by a design the AI draws up
-and the player approves and changes in words ([how](docs/BUILD_BY_DESIGN.md)), not dug by hand. What
-follows about excavating with a held shovel was planned before that decision.
+**Built, not merged (as of 2026-12-30).** It is on `island-i5` (pull request #55, head `203279f`), with its own account
+of what was done in this section and in `docs/ISLAND_WORKS.md` there. Its checks passed on 2026-12-25. Nobody has played it.
+The boxes below are ticked when it is in `main`.
+
+**To bring it in**, after group 9 and before group 10, as a piece of work of its own:
+
+- A trial merge onto `c1b897d` (2026-12-30) has 131 files in conflict. About 40 are source or text, most of all
+  `live/action.rs`, `vehicles.rs`, `history.rs`, `projects.rs`, `edit.rs` and the SDK's bindings. The rest are built modules
+  and recordings: take neither side, build and record them again.
+- Both sides call their contract `plateau:region@0.16.0`, and they differ. The branch writes `plateau-world 15`, `main` 16.
+  So the merged contract and save format each need a new number, with everything that goes with that
+  ([contract and save changes](#contract-and-save-changes)).
+- What is fitted, held or coupled on the branch and what is mounted in `main` (G96: falls with what it is fastened to,
+  comes off when that is cut) are to be one rule, not two. Likewise what floats, burns or weighs with parts on it.
+- Things are built by a design that the AI draws up and the player approves ([how](docs/BUILD_BY_DESIGN.md)). A held
+  shovel, pick or machine digs only for a step of a design; its free stroke (`Use` with a dig) is refused with that reason. The
+  exit tests that dig freely are changed to dig for a step. The hand saw's straight cut stays, as `K` does.
+- Then a list for the user to try it by hand, from `MANUAL_CHECKS.md` on the branch.
 
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
@@ -1804,6 +1843,8 @@ for consumed and produced material, including waste.
 
 ### I6 · Optional Blender workflow
 
+**Set aside (2026-12-30).** Nothing waits for it.
+
 Depends on I2 and I4. Independent of I5 and optional for public reuse.
 
 - [ ] Build the data-only importer in the authoring tools. Provide an example
@@ -1818,6 +1859,10 @@ animation without publishing a partial entry. Reimporting unchanged canonical in
 with the same pinned tools produces the same module hash.
 
 ### I7 · Shared Gallery and a second player
+
+**Changed (2026-12-30).** Before anything is shared: older entries must stay loadable when the engine changes
+([contract and save changes](#contract-and-save-changes)). The standards for categories of things belong here (idea I5 in
+[HAND_FINDINGS.md](docs/HAND_FINDINGS.md)), after they are talked through with the user.
 
 Depends on I4. Require I5 for the full ecological demonstration. Build on
 `plateau-net`, the existing sequencer and the rights tests. Keep discovery,
@@ -1843,6 +1888,8 @@ A world pinned to an earlier approved definition still opens after an update.
 
 ### I8 · A forest that fits the island
 
+**After I7 (2026-12-30).** It starts with what I5 left: a birth looks at every life in the world.
+
 Depends on I2 and I3 for initial measurements, I5 and I7 for release.
 
 - [ ] Compare 1, 1,000 and 100,000 potential trees at fixed seed and input trace.
@@ -1864,6 +1911,10 @@ and sustained 60 simulation ticks per second on the agreed active workload.
 Use [budget tests](engine/tests/budgets.rs) for deterministic work limits.
 
 ### I9 · Large construction projects
+
+**Split (2026-12-30).** First, before I7: digging by an outline at one site, a cave or a tunnel too, dug by the AI, with
+nothing left hanging. How one outlines what has no outline on the ground is open (idea I4 in
+[HAND_FINDINGS.md](docs/HAND_FINDINGS.md)). Last, after I8: what crosses several tiles and owners, as below.
 
 Depends on I5's local construction demonstration and I7. Can proceed
 independently of full forest population.

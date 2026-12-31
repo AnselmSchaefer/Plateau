@@ -275,6 +275,21 @@ impl ObjectPhysics {
         (min_y, max_y)
     }
 
+    /// This and `other`, both of one element at `scale`, as one.
+    pub(crate) fn with(self, other: &ObjectPhysics, scale: f32) -> ObjectPhysics {
+        let local_lo = [0, 1, 2].map(|a| min_f32(self.local_lo[a], other.local_lo[a]));
+        let local_hi = [0, 1, 2].map(|a| max_f32(self.local_hi[a], other.local_hi[a]));
+        ObjectPhysics {
+            local_lo,
+            local_hi,
+            local_center: [0, 1, 2].map(|a| (local_lo[a] + local_hi[a]) * 0.5),
+            local_volume_m3: self.local_volume_m3 + other.local_volume_m3,
+            world_mass_kg: self.world_mass_kg + other.world_mass_kg,
+            world_span: (0..3).map(|a| local_hi[a] - local_lo[a]).fold(0.0, max_f32) * scale,
+            ..self
+        }
+    }
+
     /// World-space bounding radius around `local_center` scaled by `scale`.
     pub fn world_radius(&self, scale: f32) -> f32 {
         let hx = (self.local_hi[0] - self.local_lo[0]) * 0.5 * scale;
@@ -306,33 +321,32 @@ impl ObjectPhysics {
         let Some(all) = Counted::over(box_lo, box_hi, &base, sdf, edits, &add_boxes) else {
             return base;
         };
-        let base_cells = all.base;
-        // A piece masked out of something larger is counted by itself, in cells of its own size: in the
+        // A piece masked out of something larger is looked at by itself, in cells of its own size: in the
         // whole's, a twig sawn off a tree was between them and weighed nothing.
         let (tight_lo, tight_hi) = left_by(edits, box_lo, box_hi);
-        let share = |c: &Counted| c.cell_vol / all.cell_vol;
         let kept = if (tight_lo, tight_hi) == (box_lo, box_hi) { all } else { Counted::over(tight_lo, tight_hi, &base, sdf, edits, &add_boxes).unwrap_or(all) };
-        let Counted { cell_vol, kept: kept_base, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask, .. } = kept;
-        if base_cells < 8 && added_cells == 0 {
+        let Counted { cell_vol, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask, .. } = kept;
+        let [(mass, all_mass), (volume, all_volume)] = sdf.left_by(edits, (tight_lo, tight_hi));
+        let ratio = |left: f32, all: f32| if all > 0.0 { left / all } else { 1.0 };
+        if mass == all_mass && volume == all_volume && added_cells == 0 {
             return base;
         }
-        if kept_base == base_cells && cell_vol == all.cell_vol && added_cells == 0 {
-            return base;
-        }
-        if kept_base == 0 && added_cells == 0 {
+        if volume == 0.0 && all_volume > 0.0 && added_cells == 0 {
             return ObjectPhysics {
                 local_volume_m3: 0.0,
                 world_mass_kg: 0.0,
                 ..base
             };
         }
-        let ratio = if base_cells > 0 { kept_base as f32 / base_cells as f32 * share(&kept) } else { 0.0 };
         let s3 = scale * scale * scale;
-        let local_volume_m3 = base.local_volume_m3 * ratio + added_cells as f32 * cell_vol;
-        let world_mass_kg = base.world_mass_kg * ratio + added_mass_unit * s3;
-        // Tight surviving voxel bounds (each cell already spans `±0.5 * cell` around its center),
-        // clamped to `box_lo..box_hi`. `rooted` stays from the clipped mesh; `roots_hold` +
+        let local_volume_m3 = base.local_volume_m3 * ratio(volume, all_volume) + added_cells as f32 * cell_vol;
+        let world_mass_kg = base.world_mass_kg * ratio(mass, all_mass) + added_mass_unit * s3;
+        // Tight surviving voxel bounds (each cell already spans `±0.5 * cell` around its center), and
+        // what of the surface goes on beyond them: a bough's thin end lies between the cells, and what
+        // is outside the bounds is taken for nowhere (hand test, G72: both pieces of a cut kept it).
+        // Clamped to `box_lo..box_hi`. `rooted` stays from the clipped mesh; `roots_hold` +
         // `Uprooted` tracks whether a promoted/masked piece's roots still reach terrain.
+        let (elo, ehi) = reached_by_surface(sdf, edits, (tight_lo, tight_hi), (elo, ehi), 0.125 * all.cell);
         let local_lo = [0, 1, 2].map(|a| max_f32(elo[a], box_lo[a]));
         let local_hi = [0, 1, 2].map(|a| min_f32(ehi[a], box_hi[a]));
         let local_lo = [0, 1, 2].map(|a| min_f32(local_lo[a], local_hi[a]));
@@ -354,13 +368,12 @@ impl ObjectPhysics {
     }
 }
 
-/// Cells of a solid counted (`ObjectPhysics::compute_edited`): a cell's volume, how many were in it as
-/// made, how many of those the edits leave and how many they add, what those weigh, and about all.
+/// Cells of a solid counted (`ObjectPhysics::compute_edited`): a cell's side and volume, how many the
+/// edits add to it and what those weigh, and about all that is left of it with them.
 #[derive(Clone, Copy)]
 struct Counted {
+    cell: f32,
     cell_vol: f32,
-    base: u32,
-    kept: u32,
     added: u32,
     added_mass: f32,
     lo: [f32; 3],
@@ -396,13 +409,46 @@ fn left_by(edits: &[Edit], mut lo: [f32; 3], mut hi: [f32; 3]) -> ([f32; 3], [f3
     (lo, hi)
 }
 
+/// The box `lo` to `hi` grown to hold all that `edits` leave of the surface of `sdf`, which is within
+/// `among`: to no more than `fine` beyond it.
+fn reached_by_surface(sdf: &crate::mesh_sdf::MeshSdf, edits: &[Edit], among: ([f32; 3], [f32; 3]), (mut lo, mut hi): ([f32; 3], [f32; 3]), fine: f32) -> ([f32; 3], [f32; 3]) {
+    let mut asked: Vec<([[f32; 3]; 3], Material)> = Vec::new();
+    for tri in sdf.triangles() {
+        asked.push(tri);
+        while let Some((t, of)) = asked.pop() {
+            let least = [0, 1, 2].map(|a| min_f32(t[0][a], min_f32(t[1][a], t[2][a])));
+            let most = [0, 1, 2].map(|a| max_f32(t[0][a], max_f32(t[1][a], t[2][a])));
+            if (0..3).all(|a| least[a] >= lo[a] && most[a] <= hi[a]) || (0..3).any(|a| most[a] < among.0[a] || least[a] > among.1[a]) {
+                continue;
+            }
+            let mid = [0, 1, 2].map(|a| 0.5 * (least[a] + most[a]));
+            let reach = 0.5 * len3(sub3(most, least));
+            // No distance is too long: farther from what is left than its own corners, it is all gone.
+            if edits.iter().fold(crate::Answer::new(0.0, of), |a, e| e.apply(mid, a)).distance > reach {
+                continue;
+            }
+            if 2.0 * reach <= fine {
+                for a in 0..3 {
+                    (lo[a], hi[a]) = (min_f32(lo[a], least[a]), max_f32(hi[a], most[a]));
+                }
+                continue;
+            }
+            // Halved across its longest side.
+            let side = |k: usize| len3(sub3(t[(k + 1) % 3], t[k]));
+            let k = (0..3).fold(0, |b, k| if side(k) > side(b) { k } else { b });
+            let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let m = [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+            asked.extend([([a, m, c], of), ([m, b, c], of)]);
+        }
+    }
+    (lo, hi)
+}
+
 impl Counted {
     fn over(box_lo: [f32; 3], box_hi: [f32; 3], base: &ObjectPhysics, sdf: &crate::mesh_sdf::MeshSdf, edits: &[Edit], add_boxes: &[([f32; 3], [f32; 3])]) -> Option<Counted> {
         let grid = crate::support::Grid::over(box_lo, box_hi, 32)?;
         let cell = grid.cell;
         let cell_vol = cell * cell * cell;
-        let mut base_cells = 0u32;
-        let mut kept_base = 0u32;
         let mut added_cells = 0u32;
         let mut added_mass_unit = 0.0f32;
         let mut elo = [f32::INFINITY; 3];
@@ -445,12 +491,7 @@ impl Counted {
                                 let base_in = base_ans.distance <= 0.0 && base_ans.material.is_solid();
                                 let edit_ans = edits.iter().fold(base_ans, |a, e| e.apply(p, a));
                                 let edit_in = edit_ans.distance <= 0.0 && edit_ans.material.is_solid();
-                                if base_in {
-                                    base_cells += 1;
-                                    if edit_in {
-                                        kept_base += 1;
-                                    }
-                                } else if edit_in {
+                                if edit_in && !base_in {
                                     added_cells += 1;
                                     added_mass_unit += cell_vol * material_density(edit_ans.material);
                                     let mi = edit_ans.material as usize;
@@ -470,7 +511,7 @@ impl Counted {
                 }
             }
         }
-        Some(Counted { cell_vol, base: base_cells, kept: kept_base, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask })
+        Some(Counted { cell, cell_vol, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask })
     }
 }
 

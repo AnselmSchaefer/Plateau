@@ -290,6 +290,21 @@ impl ComponentSdf {
     }
 }
 
+impl ComponentSdf {
+    /// How much of its surface `edits` leave: of what is too thin to hold any point it is counted at.
+    fn surface_left(&self, edits: &[crate::edit::Edit]) -> f32 {
+        let (mut all, mut left) = (0.0f32, 0.0f32);
+        for t in &self.tris {
+            let area = len3(cross3(sub3(t.b, t.a), sub3(t.c, t.a)));
+            all += area;
+            if edits.iter().fold(Answer::new(0.0, t.material), |a, e| e.apply(t.centroid, a)).distance <= 0.0 {
+                left += area;
+            }
+        }
+        if all > 0.0 { left / all } else { 0.0 }
+    }
+}
+
 impl MeshSdf {
     /// Builds a `MeshSdf` from the exact union of all connected closed sub-parts of the body of
     /// `scene`: what is solid and does not move (`Scene::is_body`), in the scene's own local space.
@@ -345,6 +360,71 @@ impl MeshSdf {
 
     pub fn bounds(&self) -> ElementBounds {
         ElementBounds { lo: self.lo, hi: self.hi, blend: 0.0 }
+    }
+
+    /// How much of it `edits` leave, of which nothing is outside the box `among`: its mass (kg) and volume,
+    /// and how much of each there was. Each of its closed parts (a plank, a bough) is weighed as made and
+    /// counted by itself, so a thin one is not lost between the points it is counted at, and what two
+    /// pieces have of one part is no more than there was of it.
+    pub fn left_by(&self, edits: &[crate::edit::Edit], among: ([f32; 3], [f32; 3])) -> [(f32, f32); 2] {
+        const ACROSS: usize = 20;
+        let mut out = [(0.0f32, 0.0f32); 2];
+        for c in &self.components {
+            let (mut volume, mut mass) = (0.0f32, 0.0f32);
+            for t in &c.tris {
+                let v = dot3(t.a, cross3(t.b, t.c)) / 6.0;
+                volume += v;
+                mass += v * crate::cut::material_density(t.material);
+            }
+            let (volume, mass) = (volume.abs(), mass.abs());
+            // Counted where it may be left, or where it may be gone, whichever is less.
+            let within = |(l, h): ([f32; 3], [f32; 3])| ([0, 1, 2].map(|a| max_f32(c.lo[a], l[a])), [0, 1, 2].map(|a| min_f32(c.hi[a], h[a])));
+            let room = |(l, h): ([f32; 3], [f32; 3])| (0..3).map(|a| max_f32(h[a] - l[a], 0.0)).product::<f32>();
+            let (stays, goes) = (within(among), edits.iter().filter(|e| e.op == crate::edit::Op::Carve).map(|e| within(e.influence_bounds())).filter(|b| room(*b) > 0.0).fold(None, |all: Option<([f32; 3], [f32; 3])>, (l, h)| {
+                let (lo, hi) = all.unwrap_or((l, h));
+                Some(([0, 1, 2].map(|a| min_f32(lo[a], l[a])), [0, 1, 2].map(|a| max_f32(hi[a], h[a]))))
+            }));
+            let share = if room(stays) == 0.0 {
+                0.0
+            } else if let Some(goes) = goes {
+                let gone = room(goes) < room(stays);
+                let (lo, hi) = if gone { goes } else { stays };
+                let step = [0, 1, 2].map(|a| (hi[a] - lo[a]) / ACROSS as f32);
+                let (mut there, mut left) = (0u32, 0u32);
+                for (z, y, x) in (0..ACROSS).flat_map(|z| (0..ACROSS).flat_map(move |y| (0..ACROSS).map(move |x| (z, y, x)))) {
+                    let p = [0, 1, 2].map(|a| lo[a] + ([x, y, z][a] as f32 + 0.5) * step[a]);
+                    if !c.is_inside(p) {
+                        continue;
+                    }
+                    there += 1;
+                    let Some(made) = self.sample(p, f32::INFINITY) else { continue };
+                    let now = edits.iter().fold(made, |a, e| e.apply(p, a));
+                    left += u32::from(now.distance <= 0.0 && now.material.is_solid());
+                }
+                let of = |n: u32| min_f32(n as f32 * step[0] * step[1] * step[2] / volume, 1.0);
+                if there == 0 || volume == 0.0 {
+                    // (A part that is thinner than what lies between two points.)
+                    if gone && volume > 0.0 { 1.0 } else { c.surface_left(edits) }
+                } else if (lo, hi) == (c.lo, c.hi) {
+                    left as f32 / there as f32
+                } else if gone {
+                    1.0 - of(there - left)
+                } else {
+                    of(left)
+                }
+            } else {
+                1.0
+            };
+            for (sum, whole) in out.iter_mut().zip([mass, volume]) {
+                *sum = (sum.0 + whole * share, sum.1 + whole);
+            }
+        }
+        out
+    }
+
+    /// The triangles of its surface, by their corners, and what each is of.
+    pub fn triangles(&self) -> impl Iterator<Item = ([[f32; 3]; 3], Material)> + '_ {
+        self.components.iter().flat_map(|c| c.tris.iter().map(|t| ([t.a, t.b, t.c], t.material)))
     }
 
     /// Evaluates the exact union signed distance `min_k d_k(p)` and surface material at local
