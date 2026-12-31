@@ -19,12 +19,13 @@ impl Element for Pail {
     fn scene(&self) -> Scene {
         let mut b = MeshBuilder::new();
         b.tint(188, 150, 104);
-        // Its bottom, and twelve staves leaning out a little.
-        b.lathe(point(0.0, 0.0, 0.0), &[(0.0, 0.0), (0.1, 0.0), (0.1, 0.026), (0.0, 0.026)], 12, Material::Wood);
+        // Its bottom, flat and a little wider than the staves' foot, so it stands on that and not on
+        // their ends; and twelve staves leaning out a little.
+        b.lathe(point(0.0, 0.0, 0.0), &[(0.0, 0.0), (0.13, 0.0), (0.13, 0.026), (0.0, 0.026)], 12, Material::Wood);
         for k in 0..12 {
             let a = TAU * k as f32 / 12.0;
             let (x, z) = (cos(a), sin(a));
-            b.sweep_tube(&[(point(0.098 * x, 0.0, 0.098 * z), 0.028), (point(0.125 * x, 0.24, 0.125 * z), 0.034)], 6, true, Material::Wood);
+            b.sweep_tube(&[(point(0.098 * x, 0.012, 0.098 * z), 0.028), (point(0.125 * x, 0.24, 0.125 * z), 0.034)], 6, true, Material::Wood);
         }
         // The bow, from rim to rim.
         b.tint(112, 84, 58);

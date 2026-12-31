@@ -164,6 +164,9 @@ impl World {
     fn stands_turned(&mut self, feet: &Feet, at: [f32; 3], yaw: f32, scale: f32, size: f32) -> Result<PlacementTransform, Falls> {
         let mut tf = PlacementTransform::new([at[0], 0.0, at[2]], yaw, scale);
         let mut upright = None;
+        // The ground as it is to what stands on it, as a fall asks it (`World::fall`): to someone larger its
+        // small bumps are not there, and a pail put down by them tipped as soon as it was asked again.
+        let fine = (feet.span * scale).clamp(crate::SMALLEST, crate::LARGEST);
         for round in 0..=ROUNDS {
             let points: Vec<[f32; 3]> = feet.at.iter().map(|&p| tf.local_to_world_point(p)).collect();
             let mut needs = Vec::with_capacity(points.len());
@@ -172,10 +175,10 @@ impl World {
                 let across = ((p[0] - at[0]) * (p[0] - at[0]) + (p[2] - at[2]) * (p[2] - at[2])).sqrt();
                 let from = GENTLE * across + 0.05 * size;
                 let start = [p[0] as f64, (at[1] + from) as f64, p[2] as f64];
-                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], size, 2.0 * from).ok().flatten() {
+                if let Some(hit) = crate::body::look_through(&mut self.combined(), start, [0.0, -1.0, 0.0], fine, 2.0 * from).ok().flatten() {
                     if start[1] - hit[1] < 0.001 * size as f64 {
                         // In something already: a hillside steeper than it is turned to, or a wall.
-                        let out = crate::edit::surface_normal(&mut self.combined(), start, size).unwrap_or([0.0, 1.0, 0.0]);
+                        let out = crate::edit::surface_normal(&mut self.combined(), start, fine).unwrap_or([0.0, 1.0, 0.0]);
                         return Err(if out[1] >= super::relations::LEVEL { Falls::Over(upright) } else { Falls::InTheWay });
                     }
                     needs.push(([p[0] - at[0], p[2] - at[2]], hit[1] as f32 - p[1]));

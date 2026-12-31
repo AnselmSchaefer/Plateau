@@ -68,7 +68,8 @@ fn a_bench_on_a_slope_stands_on_its_four_legs() {
         assert!(over.iter().all(|h| (-0.01..0.035).contains(h)), "turned by {yaw}: {over:?}");
         let id = put(&mut world, "elements/modules/bench.wasm", tf);
         let stands = world.find(id).unwrap().transform();
-        assert_eq!((stands.pos, stands.rot), (tf.pos, tf.rot));
+        // (Its turn is brought to unit length once more as it is put there: the last bit.)
+        assert!(stands.pos == tf.pos && stands.rot.iter().zip(tf.rot).all(|(a, b)| (a - b).abs() < 1e-6), "{stands:?} as {tf:?}");
         // Asked again whether it is held up, as when something under it changes, it does not stir.
         let fell = world.ask_all_again();
         assert!(fell.is_empty(), "turned by {yaw}: {fell:?}");

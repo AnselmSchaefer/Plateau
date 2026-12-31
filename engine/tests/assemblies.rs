@@ -203,7 +203,15 @@ fn a_car_stops_when_nothing_is_left_to_burn_and_goes_on_with_wood_put_in() {
         ann.drive(&mut w, car, if k % 2 == 0 { 1.0 } else { -1.0 }, 150);
     }
     assert_eq!(w.fuel(little).unwrap().0, 0);
-    assert!(ann.drive(&mut w, car, 1.0, 90) < 0.05, "it has burnt all it held");
+    // It has burnt all it held: worked or not, it only rolls as the ground lets it (here it stands on a rise).
+    let ways = [0.0, 1.0, -1.0].map(|go| {
+        let kept = w.state();
+        ann.drive(&mut w, car, go, 90);
+        let to = w.find(car).unwrap().transform();
+        w.restore(&kept).unwrap();
+        (to.pos, to.rot)
+    });
+    assert!(ways[1] == ways[0] && ways[2] == ways[0], "nothing drives it: {ways:?}");
 
     // Wood from the pack; none there, none goes in.
     ann.done(&mut w, Action::SetMode { mode: WorldMode::World });

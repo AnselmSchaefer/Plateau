@@ -2,7 +2,7 @@
 //! fire (`Deed::Kindle`); how soon, and what of it burns, is the world's to say. Its winding burns
 //! down with use.
 //!
-//! It lies along z, its flame towards -z.
+//! It lies along z, its flame towards -z, on a square collar and a square butt, so it does not roll.
 
 use plateau_sdk::*;
 
@@ -27,6 +27,9 @@ impl Element for Torch {
         b.sweep_tube(&[(point(0.0, LIES, 0.28), 0.014), (point(0.0, LIES, -0.24), 0.016)], 10, true, Material::Wood);
         b.tint(70, 60, 48);
         b.ellipsoid(HEAD, point(0.027, 0.027, 0.075), 10, 7, Material::Wood);
+        b.tint(112, 84, 58);
+        b.cuboid(point(0.0, LIES, -0.21), point(0.032, LIES, 0.012), Material::Wood);
+        b.cuboid(point(0.0, 0.5 * (LIES + 0.014), 0.265), point(0.024, 0.5 * (LIES + 0.014), 0.016), Material::Wood);
         let mut flame = MeshBuilder::new();
         flame.stiff(HEAD);
         flame.tint(255, 176, 58);

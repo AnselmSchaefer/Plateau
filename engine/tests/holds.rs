@@ -520,7 +520,7 @@ fn what_is_sawn_through_the_middle_lies_where_it_stood() {
 /// that falls: it comes off with its bough, or once it is untied. Nothing hangs in the air.
 #[test]
 fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
-    let (mut kept, mut bodies) = (0, 0);
+    let (mut kept, mut bodies, mut bore) = (0, 0, std::collections::BTreeSet::new());
     let names: Vec<_> = open().catalog.discover();
     let decks: Vec<_> = names.iter().filter(|e| e.kinds.iter().any(|k| k.mounts_at_anchor())).collect();
     for (host, stage) in names.iter().filter(|e| e.grows()).flat_map(|e| [1.0, 2.0].map(|stage| (e, stage))) {
@@ -534,7 +534,12 @@ fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
         bodies += 1;
         for deck in &decks {
             let grown = world.state();
-            let id = done(act(&mut world, &mut body, with(&deck.module, at, 0.0, Vec::new()))).added[0];
+            // Where it has no room (among a flower's bells) none is mounted; anything else that refuses it is wrong.
+            let id = match act(&mut world, &mut body, with(&deck.module, at, 0.0, Vec::new())) {
+                Outcome::Denied(why) if why.starts_with("no room for ") => continue,
+                put => done(put).added[0],
+            };
+            bore.insert(host.name.clone());
             let tie = world.tie(&Node::Element(id), at, &Node::Element(tree), at).expect("it can be mounted there");
             done(act(&mut world, &mut body, tie));
             let top = at[1] + 0.014;
@@ -577,5 +582,6 @@ fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
             world.restore(&grown).unwrap();
         }
     }
-    assert!(bodies > 0 && kept >= 8, "{bodies} bodies, {kept} felled");
+    println!("{bodies} bodies, {kept} felled, of {bore:?}");
+    assert!(bodies > 0 && kept >= 8 && bore.contains("Growing oak"), "{bodies} bodies, {kept} felled, of {bore:?}");
 }
