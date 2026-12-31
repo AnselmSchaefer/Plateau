@@ -130,6 +130,8 @@ fn an_engine_is_taken_out_of_a_car_and_another_authors_put_in() {
     let car = ann.place(&mut w, MOTOR_CAR, [28.0, 0.5, 46.0], vec![]);
     let engine = w.pieces_of(car)[0].1;
     let (all, own) = (weight(&w, car), w.physics_of(engine).unwrap().world_mass_kg);
+    // Each is called what it is, though both are of one module.
+    assert_eq!((w.element_name(car).as_str(), w.element_name(engine).as_str()), ("Motor Car", "Car Engine"));
     let (full, most) = w.fuel(engine).unwrap();
     assert_eq!((full, most), (32_000_000, 64_000_000));
 

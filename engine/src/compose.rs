@@ -424,6 +424,8 @@ pub struct CompiledElement {
     pub kinds: Vec<crate::graph::Declaration>,
     /// Its bounds for each set of params asked (by their bits).
     bounds_by_params: std::sync::Mutex<HashMap<Vec<u32>, Option<ElementBounds>>>,
+    /// What it calls itself for each set of params asked (`name_for`).
+    names_by_params: std::sync::Mutex<HashMap<Vec<u32>, String>>,
 }
 
 /// The name a module's declared kinds of relation are put under: its file's name without `.wasm`
@@ -466,7 +468,7 @@ impl CompiledElement {
             wasmtime::bail!("a body that grows has no gear: what is worked with keeps its shape");
         }
         let rooted = sdf_bounds.is_none() && ObjectPhysics::compute(&preview_scene, 1.0).rooted && probe.parts()?.parts.is_empty();
-        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, rooted, scatter, kinds, bounds_by_params: Default::default() }))
+        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, rooted, scatter, kinds, bounds_by_params: Default::default(), names_by_params: Default::default() }))
     }
 
     /// Its gear for a placement given `seed` and `params`, whole, as `ElementRuntime::gear_of` has it.
@@ -493,6 +495,18 @@ impl CompiledElement {
 
     pub fn is_sdf(&self) -> bool {
         self.sdf_bounds.is_some()
+    }
+
+    /// What it calls itself given `params`: a module may be a shovel or its blade alone.
+    pub fn name_for(&self, params: &[f32]) -> String {
+        if params.is_empty() {
+            return self.name.clone();
+        }
+        let mut cache = self.names_by_params.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(param_bits(params))
+            .or_insert_with(|| self.compiled.instantiate_with(1, params).and_then(|mut w| w.describe()).map_or_else(|_| self.name.clone(), |d| d.name))
+            .clone()
     }
 
     /// Builds a deterministic element-local `MeshSdf` from all `solid: true` instances emitted by

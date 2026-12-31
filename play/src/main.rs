@@ -283,7 +283,7 @@ fn give_up(why: &str, code: i32) -> ! {
 fn open_own(cli: &mut CliArgs, here: &Path) -> (World, Vec<(u32, Scene)>, Option<plateau_engine::landscape::Landscape>) {
     let CliArgs { module, module_given, seed, save_arg, extra_tiles, module_check, mode_arg, landscape_arg, wild_arg, .. } = cli;
     let loaded = match &*save_arg {
-        Some(path) if path.exists() => Some((path.clone(), WorldSave::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))),
+        Some(path) if path.exists() => Some((path.clone(), WorldSave::load(path).unwrap_or_else(|e| give_up(&format!("{} is not opened: {e}", path.display()), 2)))),
         _ => None,
     };
     if let Some((path, loaded)) = &loaded

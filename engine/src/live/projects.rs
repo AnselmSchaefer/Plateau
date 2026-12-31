@@ -546,7 +546,7 @@ impl World {
         for (k, (m, each, name)) in SUPPLIES.into_iter().enumerate() {
             let need = short[k] as f32 * each;
             if short[k] > 0 && pack.clone().take(m, need).is_err() {
-                return Err(format!("{} lacks {} units of {name}: {} of {}, and the pack holds {}", step.name, short[k], crate::cut::format_mass(need), m.name(), crate::cut::format_mass(pack.get(m))));
+                return Err(format!("{} lacks {} units of {name}: {} of {}, and the pack holds {}", step.name, short[k], crate::cut::format_mass(need), m.name(), if pack.get(m) > 0.0 { crate::cut::format_mass(pack.get(m)) } else { "none".into() }));
             }
         }
         Ok(Some(Plan { timber: p.plan.timber + short[0], stone: p.plan.stone + short[1], ..(*p.plan).clone() }))

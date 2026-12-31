@@ -174,6 +174,28 @@ fn a_stream_saws_a_log_up_and_all_of_it_is_accounted_for() {
     assert_eq!(again.to_save().to_text(), kept, "the same from the log");
 }
 
+/// Set down by hand it comes to lie on the one rail or the other, a little across, or in the groove between
+/// them, sunk as far as what rests may be: it is sawn as well (one in the groove stood there for good; found
+/// trying the hand test's steps, 2026-12-31).
+#[test]
+fn a_log_is_sawn_wherever_on_the_bed_it_was_laid() {
+    for aside in [-0.17f32, 0.0, 0.137, 0.17] {
+        for by in [0.0f32, 0.12] {
+            let (mut w, mut ann, _, bench) = works(0.4);
+            let on = w.find(bench).unwrap().transform();
+            let beside = on.local_to_world_point([2.4, 0.0, 1.15]);
+            let y = w.ground_height(beside[0], beside[2]).unwrap();
+            let log = ann.done(&mut w, Action::Place { module: LOG.into(), pos: [beside[0], y, beside[2]], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(3), params: vec![] })[0];
+            ann.done(&mut w, Action::Grab { id: log });
+            let rot = plateau_engine::compose::yaw_quat(std::f32::consts::FRAC_PI_2 + by);
+            ann.done(&mut w, Action::Drop { pos: on.local_to_world_point([aside, 0.603, 1.151]), rot });
+            ann.wait(&mut w, 60.0);
+            let n = pieces(&w, log).len();
+            assert!(w.find(log).is_none() && n >= 3, "{aside} m aside, turned by {by}: {n} pieces");
+        }
+    }
+}
+
 #[test]
 fn anything_of_wood_is_sawn_and_nothing_of_stone_and_only_while_something_turns_the_saw() {
     let (mut w, mut ann, wheel, bench) = works(0.4);

@@ -1071,9 +1071,9 @@ impl World {
         self.placed.binary_search_by_key(&id, |e| e.id).ok()
     }
 
-    /// The name of the element `id` is, or `#id`.
+    /// What the element `id` calls itself, or `#id`.
     pub fn element_name(&self, id: u32) -> String {
-        self.find(id).and_then(|pl| self.catalog.get(&pl.module)).map_or_else(|| format!("#{id}"), |c| c.name.clone())
+        self.find(id).and_then(|pl| Some(self.catalog.get(&pl.module)?.name_for(&pl.params))).unwrap_or_else(|| format!("#{id}"))
     }
 
     /// Whether `pl` is an SDF landform element (rather than a procedural scene).

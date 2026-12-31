@@ -45,12 +45,13 @@ impl Element for Bench {
             }
             frame.cuboid(point(0.0, TOP - 0.12, z), point(RAIL * 1.25, 0.03, 0.025), Material::Wood);
         }
-        // The posts the sash runs in, and the beam over them.
+        // The posts the sash runs in, wide enough apart for a log that lies on one rail alone, and the
+        // beam over them.
         frame.tint(132, 98, 64);
-        for x in [-0.36f32, 0.36] {
+        for x in [-0.46f32, 0.46] {
             frame.cuboid(point(x, 0.70, 0.0), point(0.035, 0.70, 0.05), Material::Wood);
         }
-        frame.cuboid(point(0.0, 1.43, 0.0), point(0.40, 0.03, 0.05), Material::Wood);
+        frame.cuboid(point(0.0, 1.43, 0.0), point(0.50, 0.03, 0.05), Material::Wood);
         // The shaft that comes in, and the crank it turns.
         let mut shaft = MeshBuilder::new();
         shaft.tint(96, 78, 60);
@@ -58,16 +59,16 @@ impl Element for Bench {
         // The sash: two stiles, two cross pieces, the blade between them, its teeth towards what comes.
         let mut sash = MeshBuilder::new();
         // In the one post it runs in, wherever on its stroke it is.
-        sash.moving(point(0.36, 0.0, 0.0));
+        sash.moving(point(0.46, 0.0, 0.0));
         sash.tint(118, 88, 58);
-        for x in [-0.29f32, 0.29] {
+        for x in [-0.39f32, 0.39] {
             sash.cuboid(point(x, 0.0, 0.0), point(0.02, 0.42, 0.02), Material::Wood);
         }
         for y in [-0.40f32, 0.40] {
-            sash.cuboid(point(0.0, y, 0.0), point(0.29, 0.02, 0.02), Material::Wood);
+            sash.cuboid(point(0.0, y, 0.0), point(0.39, 0.02, 0.02), Material::Wood);
         }
         sash.tint(158, 164, 172);
-        sash.cuboid(point(0.0, 0.0, 0.0), point(0.27, 0.05, 0.002), Material::Stone);
+        sash.cuboid(point(0.0, 0.0, 0.0), point(0.37, 0.05, 0.002), Material::Stone);
         let mut sc = SceneBuilder::new();
         let (f, s, b) = (sc.add_mesh(frame.build()), sc.add_mesh(shaft.build()), sc.add_mesh(sash.build()));
         sc.place(f, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
@@ -84,8 +85,8 @@ impl Element for Bench {
                 id: 1,
                 name: "saw".into(),
                 shaft: 1,
-                low: point(-0.33, TOP - 0.02, FAR),
-                high: point(0.33, TOP + 0.75, NEAR + 0.3),
+                low: point(-0.42, TOP - 0.02, FAR),
+                high: point(0.42, TOP + 0.75, NEAR + 0.3),
                 blade: point(0.0, TOP + 0.2, 0.0),
                 along: point(0.0, 0.0, -1.0),
                 kerf: 0.004,

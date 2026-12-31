@@ -442,10 +442,23 @@ impl World {
     /// Draws `of` by `by` along its bed: whether it went at all.
     fn draws_along(&mut self, of: u32, by: [f32; 3], summary: &mut super::action::Summary) -> bool {
         let Some(from) = self.pose_of(Mover::Element(of)) else { return false };
-        // Over what it lies on, not through its bumps.
-        let up = 0.1 * math::len3(by);
-        let to = Pose { pos: [from.pos[0] + by[0], from.pos[1] + by[1] + up, from.pos[2] + by[2]], ..from };
-        let Ok(moved) = self.move_solid(Mover::Element(of), to, None, false) else { return false };
+        // Over what it lies on, not through its bumps; and where that holds it, lifted out of it first: what
+        // rests may be as deep in what bears it as `STAND_TOLERANCE` lets it (a log in the groove
+        // between two rails stood there for good).
+        let over = 0.1 * math::len3(by);
+        let deep = super::falls::STAND_TOLERANCE * self.span_of(Mover::Element(of));
+        let mut drawn = None;
+        for up in [over, over.most(1.5 * deep)] {
+            if up > over && self.move_solid(Mover::Element(of), Pose { pos: [from.pos[0], from.pos[1] + up, from.pos[2]], ..from }, None, false).is_err() {
+                break;
+            }
+            let to = Pose { pos: [from.pos[0] + by[0], from.pos[1] + by[1] + up, from.pos[2] + by[2]], ..from };
+            if let Ok(moved) = self.move_solid(Mover::Element(of), to, None, false) {
+                drawn = Some((moved, up));
+                break;
+            }
+        }
+        let Some((moved, up)) = drawn else { return false };
         let went = math::len3(sub3(moved.to, moved.from));
         summary.moved.push(moved);
         if let Some(now) = self.pose_of(Mover::Element(of)) {
