@@ -68,6 +68,45 @@ its owner wants it. Here old wood is meant to begin to burn. The proposal parts 
 The other way is to ask the owner of each thing. Then a burning house could stand full of old furniture that does
 not burn, and nobody could tell which does by looking.
 
+## New materials
+
+Asked by the user the same day: should materials be fixed in the engine, or change over time, so that somebody can bring
+glass, textile or metal? And should what a new thing may be made of be restricted? **Proposed, not decided:**
+
+**Materials become data; the kinds of behaviour stay in the engine.** Most of a material is numbers already
+(`material_props` in [physics.rs](../engine/src/physics.rs): weight, hardness, grip, drag). What the engine has to know is
+the family: hard, fibrous, loose, liquid, airy. A new material names its family, its numbers, its look and
+its properties (`burnable`, `quenched by wet`). This goes on from "surface materials as data" in
+[WORLD_PLAN.md](../WORLD_PLAN.md), phase X.
+
+| Material | As data alone | Needs the engine once |
+|---|---|---|
+| Metal | Weight, hardness, look, does not burn | Rust and melting |
+| Paper | Light, soft, burns fast | Nothing for a first version |
+| Glass | Weight, hardness | Being seen through, and shattering |
+| Textile | Weight, look, burns | Hanging and folding; until then it is stiff |
+
+What the engine learns for one of them, every later material can use.
+
+**Making one is free, within limits:**
+
+1. *Numbers stay within the range of the family.* No metal without weight, nothing that no tool can work.
+2. *It says what it is worked with*, or its family does. So nothing is stuck in a world for good.
+3. *Near doubles are shown first*: whoever wants "steel" sees the metals there are. It is advice, not a ban.
+4. *The world decides what it lets in.* Its owner admits a material, and a tile's owner may refuse it on their land. A thing brings
+   its materials along; if one is not admitted, the thing is refused and it is said why.
+5. *Where material is counted, it must come from somewhere*: dug, grown or made from others. Otherwise a thing of gold is free.
+6. *A material is fixed by version*, as everything in the catalogue is. A world saves its table of materials, so
+   all who play in it reckon with the same numbers.
+
+**What it takes:** the eleven are an enum in the engine and in the WIT contract, and some rules ask for a material by its name
+(the tools ask "is it stone?"). Those have to ask for a property instead. The pack and the masks have room for the
+eleven, or sixteen, only. The eleven become the first entries of the table, with the numbers they have now, so nothing behaves
+otherwise on the day of the change.
+
+**The order:** the table first, then fire on it. `burnable` is then a line in the table from the start, and paper
+can be part of the proof.
+
 ## How to prove it
 
 In a small world that does not know fire, with an old log, a stone lying on it, a pail of water and two houses:
@@ -82,4 +121,4 @@ In a small world that does not know fire, with an old log, a stone lying on it, 
    properties that can come later.
 
 Steps 1 to 5 come first, step 7 next, and the houses last, since they need the ground layer to be able to fall.
-Paper waits for materials as data.
+Paper joins in as soon as materials are data.
