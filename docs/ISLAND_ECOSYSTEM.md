@@ -113,7 +113,8 @@ What is there now: a burning thing loses weight in the numbers alone. It keeps i
 drawn on top of it, and at the end it is gone at once. The rules of what is wet, whose a thing is and where a
 border stops a fire are tested and can be kept.
 
-To be decided there:
+A proposal that takes fire as the first of the *properties that come later* is in
+[EVOLVING_PROPERTIES.md](EVOLVING_PROPERTIES.md). To be decided there:
 
 - What a trait is, and who has it: the material, the thing made of it, the flame, or both sides.
 - Where a flame comes from (a torch, a hearth, an engine, lightning) and how it passes on, the same way from
