@@ -1859,6 +1859,10 @@ with the same pinned tools produces the same module hash.
 ([contract and save changes](#contract-and-save-changes)). The standards for categories of things belong here (idea I5 in
 [HAND_FINDINGS.md](docs/HAND_FINDINGS.md)), after they are talked through with the user.
 
+**Decided by the user (2026-12-31):** anyone may add things of their own to a world, by a basic contract, one of each and without
+effect on what is in the Gallery. In the Gallery a stricter contract holds, materials are defined there, and everything a world begins
+with comes from it ([own things and the catalogue](docs/EVOLVING_PROPERTIES.md#own-things-and-the-catalogue)).
+
 Depends on I4. Require I5 for the full ecological demonstration. Build on
 `plateau-net`, the existing sequencer and the rights tests. Keep discovery,
 artifact transfer and approval separate from simulation messages.
