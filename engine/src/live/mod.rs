@@ -963,6 +963,13 @@ impl World {
         tools[i]
     }
 
+    /// `kg` of `mat` put into the pack of `who`, from nowhere: for a trial of what it would take.
+    pub(crate) fn stock(&mut self, who: &str, mat: Material, kg: f32) {
+        if kg > 0.0 {
+            self.inventories.entry(who.to_string()).or_default().add(mat, kg);
+        }
+    }
+
     pub(super) fn record_inventory(&mut self, player: &str, mat: Material, delta_kg: f32) {
         if !delta_kg.is_finite() || delta_kg == 0.0 {
             return;

@@ -10,7 +10,7 @@ use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Reuse};
 use plateau_engine::graph::Node;
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, SculptTarget, World, projects, replay};
 use plateau_engine::modules::{ModuleCheck, sha256_hex};
-use plateau_engine::physics::{Tool, WorldMode};
+use plateau_engine::physics::{Inventory, Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
 use plateau_engine::{Limits, Material, Region, SIZES};
 
@@ -74,7 +74,30 @@ fn hill(mode: WorldMode) -> World {
     save.rules.set_area(AreaPolicy::owned([0, 0], "ann"));
     save.mode = mode;
     save.rules.economy = mode == WorldMode::World;
+    if save.rules.economy {
+        // What the house is made of, in the pack of whoever builds it.
+        save.inventories.insert("ann".into(), stock());
+    }
     open(save)
+}
+
+/// The six timber and seven stone of the house.
+fn stock() -> Inventory {
+    let mut pack = Inventory::new();
+    pack.add(Material::Wood, 6.0 * projects::TIMBER_KG);
+    pack.add(Material::Stone, 7.0 * projects::STONE_KG);
+    pack
+}
+
+/// What is set down by hand is made of nothing, and a project takes what it is made of out of the
+/// pack: where material is counted, that is all the two differ by.
+fn paid_back(save: &mut WorldSave) {
+    if save.rules.economy {
+        let pack = save.inventories.entry("ann".into()).or_default();
+        for m in [Material::Wood, Material::Stone] {
+            pack.add(m, stock().get(m));
+        }
+    }
 }
 
 fn stairs(world: &mut World) -> Checked<()> {
@@ -217,6 +240,7 @@ fn the_half_dug_room_and_the_resolved_actions_replay_offline() {
     replay(&mut manual, &ActionLog::read(&corpus("by-hand.jsonl")).unwrap()).unwrap();
     let mut physical = trial.to_save();
     physical.projects = Default::default();
+    paid_back(&mut physical);
     assert_eq!(physical, manual.to_save());
     if std::env::var_os("PLATEAU_KEEP").is_some() {
         std::fs::write(&half, &saved).unwrap();
@@ -339,6 +363,7 @@ fn the_same_house_by_hand_with_guidance_by_delegation_and_across_a_restart() {
             check_finished(&live);
             let mut physical = live.to_save();
             physical.projects = Default::default();
+            paid_back(&mut physical);
             assert_eq!(physical, manual.to_save());
             assert_eq!(live.inventory("ann").is_empty(), mode == WorldMode::Workshop);
         }
@@ -467,7 +492,7 @@ fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
     }
     let before = w.to_save();
     let out = ask(&mut w, "ann", build("entry.door", false));
-    assert_eq!(out.said(), Some("insufficient unreserved project supplies"));
+    assert_eq!(out.said(), Some("insufficient unreserved project supplies: entry.door lacks 1 units of timber"));
     assert_eq!(w.to_save(), before);
 }
 

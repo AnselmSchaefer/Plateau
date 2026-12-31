@@ -32,7 +32,7 @@ use crate::fit::fit_to_site;
 use crate::gallery::{Gallery, Kind};
 use crate::graph::Opening;
 use crate::laws::length;
-use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, NEAR, NO_ONE, Plan, Probe, Step as Approved, Then, Work as Pinned};
+use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, NEAR, NO_ONE, Plan, Probe, STONE_KG, Step as Approved, TIMBER_KG, Then, Work as Pinned};
 use crate::live::shared::Box3;
 use crate::live::{Action, Actor, Outcome, SculptTarget, World};
 use crate::math::Exact;
@@ -931,7 +931,7 @@ fn supplies(kg: &[(Material, f32)]) -> (u32, u32) {
         let kg: f32 = kg.iter().filter(|(m, _)| wanted(*m)).map(|(_, k)| *k).sum();
         (kg / each).ceil() as u32
     };
-    (units(&|m| m == Material::Wood, 75.0), units(&|m| m == Material::Stone, 500.0))
+    (units(&|m| m == Material::Wood, TIMBER_KG), units(&|m| m == Material::Stone, STONE_KG))
 }
 
 fn words(e: wasmtime::Error) -> String {
@@ -1361,6 +1361,18 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
     // Then as the project will do it: what one step leaves must still be what another surveyed.
     world.restore(&start).map_err(words)?;
     let plan = std::sync::Arc::new(out.approved(|_| true));
+    // What it takes is to be had, for the trial.
+    let pack = world.inventory(who);
+    for (m, units, each) in [(Material::Wood, plan.timber, TIMBER_KG), (Material::Stone, plan.stone, STONE_KG)] {
+        world.stock(who, m, (units as f32 * each - pack.get(m)).most(0.0));
+    }
+    if world.counts_material() {
+        // It is begun with what of that there is, and the rest is brought as it is needed.
+        let had = |now: u32, before: u32, m: Material, each: f32| now.min(before + (pack.get(m) / each) as u32).max(before);
+        let before = prior.as_ref().map_or((0, 0), |p| (p.plan.timber, p.plan.stone));
+        out.plan.timber = had(out.plan.timber, before.0, Material::Wood, TIMBER_KG);
+        out.plan.stone = had(out.plan.stone, before.1, Material::Stone, STONE_KG);
+    }
     let begin = if prior.is_some() { Action::ReviseProject { plan } } else { Action::StartProject { plan } };
     let mut asked = vec![(None, begin)];
     asked.extend(out.steps.iter().filter(|s| !s.done).map(|s| {
@@ -1681,6 +1693,10 @@ pub fn next(world: &mut World, root: &Path, designs: &Designs, id: u32, how: How
     }
     let size = p.plan.size_mm as f32 / 1000.0;
     let ask = |found: bool| Ok(Action::BuildStep { project: id, step: step.name.clone(), delegated: how == How::Delegated, found });
+    // What it still lacks is put to it out of the pack first.
+    if let Some(plan) = world.supplied(id)? {
+        return Ok(Action::ReviseProject { plan: plan.into() });
+    }
     if let Some(action) = step.work.action() {
         let after: Vec<Edit> = p.plan.steps[at + 1..].iter().filter_map(|s| s.work.stroke().copied()).collect();
         match world.found(&p.owner, size, action, step.work.module_sha256(), &after) {

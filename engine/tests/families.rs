@@ -159,7 +159,7 @@ fn two_families_after_the_last_place_have_the_same_winner_everywhere() {
             (r, Body { feet: [44.0, 0.0, 40.0], ..Body::of_size(PERSON) })
         })
         .collect();
-    let mut step = |session: &mut Session, both: &mut Vec<(Replica, Body)>, asked: Vec<(usize, Action)>| {
+    let step = |session: &mut Session, both: &mut Vec<(Replica, Body)>, asked: Vec<(usize, Action)>| {
         for (k, action) in asked {
             let (r, body) = &mut both[k];
             let (asked, _) = r.act(body, action);

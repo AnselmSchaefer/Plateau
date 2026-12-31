@@ -78,6 +78,7 @@ fn change(action: &Action) -> Option<[&'static str; 2]> {
         Action::Cut { .. } => ["cut", "cuts"],
         Action::Grab { .. } | Action::Drop { .. } | Action::Return | Action::Shove { .. } | Action::Fit { .. } | Action::Unfit { .. } => ["thing moved", "things moved"],
         Action::Fuel { .. } => ["engine fuelled", "engines fuelled"],
+        Action::Stow { .. } => ["thing put by", "things put by"],
         Action::Use { .. } => ["stroke with a tool", "strokes with a tool"],
         Action::StartProject { .. } => ["building begun", "buildings begun"],
         Action::BuildStep { .. } => ["step built", "steps built"],

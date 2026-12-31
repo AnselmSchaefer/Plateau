@@ -153,6 +153,9 @@ pub enum Action {
     /// `kg` of wood from the pack put into the engine of the element `id`, or as much of that as it
     /// has room for.
     Fuel { id: u32, kg: f32 },
+    /// The loose element `id` put into the pack, as so much of what it is made of: for whoever could
+    /// lift it, and only where material is counted.
+    Stow { id: u32 },
     /// The helm of the floating element `id` taken, or let go (`None`).
     Pilot { id: Option<u32> },
     /// What is piloted paddled for `dt` seconds, `forward` and `turn` from -1 to 1.
@@ -336,6 +339,7 @@ impl Action {
             Action::Unfit { .. } => "unfit",
             Action::Use { .. } => "use",
             Action::Fuel { .. } => "fuel",
+            Action::Stow { .. } => "stow",
             Action::Drop { .. } => "drop",
             Action::Return => "return",
             Action::Pilot { .. } => "pilot",
@@ -394,6 +398,11 @@ impl Action {
         matches!(self, Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } | Action::TakeDown { .. })
     }
 
+    /// The steps of a project it takes down.
+    pub(super) fn taken_down(&self) -> &[String] {
+        if let Action::TakeDown { steps, .. } = self { steps } else { &[] }
+    }
+
     /// Whether a client may make it at once and take it back (`session`): it runs no script, whose
     /// state could not be taken back with it.
     pub fn is_guessed(&self) -> bool {
@@ -430,6 +439,7 @@ impl Action {
             | Action::Unfit { piece: id }
             | Action::Use { piece: id, .. }
             | Action::Fuel { id, .. }
+            | Action::Stow { id }
             | Action::Clear { id } => to(id),
             Action::Fit { piece, host, .. } => {
                 to(piece);
@@ -833,7 +843,7 @@ impl World {
         let physical = matches!(
             action,
             Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. } | Action::Upgrade { id: Some(_), .. }
-                | Action::Fit { .. } | Action::Unfit { .. } | Action::Use { .. }
+                | Action::Fit { .. } | Action::Unfit { .. } | Action::Use { .. } | Action::Stow { .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -888,6 +898,7 @@ impl World {
             Action::Fit { piece, host, socket, plug } => self.fit(actor, *piece, *host, *socket, *plug),
             Action::Unfit { piece } => self.unfit(actor, *piece),
             Action::Fuel { id, kg } => self.refuel(actor, *id, *kg),
+            Action::Stow { id } => self.stow(actor, *id),
             Action::Use { .. } => match (&prepared, &stroke) {
                 (Err(Refused::Unchanged(why)), _) => Outcome::Unchanged(why.clone()),
                 (Err(Refused::Denied(why)), _) => Outcome::Denied(why.clone()),
@@ -949,6 +960,7 @@ impl World {
             if let super::projects::Change::Step { component, .. } = &mut change && matches!(action, Action::Place { .. }) {
                 *component = Some(summary.added[0]);
             }
+            self.move_supplies(actor.id, &change, request.taken_down());
             self.change_project(&change, true);
             Some(change)
         } else {
@@ -1271,8 +1283,10 @@ impl World {
                 if let Err(reason) = tool.can_add(mat) {
                     return Outcome::Denied(reason);
                 }
-                // Without the economy, what is built is made out of nothing.
-                if self.rules.economy {
+                // Without the economy, what is built is made out of nothing. A project's timber and
+                // stone were paid for as they were put to it.
+                let paid = planned && self.counts_material() && matches!(mat, Material::Wood | Material::Stone);
+                if self.rules.economy && !paid {
                     let need = match solids.first() {
                         Some((_, (tf, sdf, _, carving))) => estimate_add_mass_kg(&strokes[0], mat, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }),
                         None => estimate_add_mass_kg(&strokes[0], mat, &mut recorded_target(&mut self.region, None, &near.cut)),
@@ -1768,6 +1782,58 @@ impl World {
         Outcome::Done(summary)
     }
 
+    /// `Action::Stow`: the loose element `id`, within the actor's reach, taken into their pack as so
+    /// much of what it is made of, burnt wood not among it. What they could not lift with nothing on
+    /// their back they cannot put there, nor what anything is fastened to.
+    fn stow(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
+        if !self.counts_material() {
+            return Outcome::Denied("material is not counted here: nothing needs to be put by".into());
+        }
+        let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} here")) };
+        let name = self.element_name(id);
+        if self.is_held(id) && !self.held_by(actor.id).is_some_and(|h| h.id == id) {
+            return Outcome::Denied(format!("{name} is being carried by someone else"));
+        }
+        if !self.is_held(id) && let Some(why) = self.out_of_reach(actor.body, id) {
+            return Outcome::Denied(why);
+        }
+        if self.goes_along(id).iter().any(|&e| e != id) {
+            return Outcome::Denied(format!("something is fastened to {name}: take that off first"));
+        }
+        let Some(phys) = self.carry_physics(id) else { return Outcome::Denied(format!("{name} is part of the ground")) };
+        let strength = self.player_strength_kg(actor.id, actor.body.size);
+        if let crate::CarryDecision::Blocked(why) = crate::check_carry_with_strength(&phys, self.is_sdf_element(&pl), actor.body.size, strength, 0.0) {
+            return Outcome::Denied(why);
+        }
+        let of = self.runtime.local_scene_of(id).map(|s| crate::cut::mass_by_material(s, pl.scale)).unwrap_or_default();
+        let whole: f32 = of.iter().map(|(_, kg)| *kg).sum();
+        if whole <= 0.0 {
+            return Outcome::Denied(format!("there is nothing of {name} to put by"));
+        }
+        if let Err(why) = self.take_away(actor.id, id, pl.pos) {
+            return Outcome::Denied(why);
+        }
+        // What of it is burnt is gone.
+        for (m, kg) in of {
+            self.record_inventory(actor.id, m, kg * phys.world_mass_kg / whole);
+        }
+        let mut summary = self.summary(format!("put {name} by: {}", crate::cut::format_mass(phys.world_mass_kg)));
+        summary.removed = vec![id];
+        Outcome::Done(summary)
+    }
+
+    /// Why `done` cannot be undone, or, `redo`, done again, if a pack does not hold any more what that
+    /// takes out of it: what was burnt or built with since is not there a second time.
+    fn pack_lacks<'a>(&self, done: impl Iterator<Item = &'a Done>, redo: bool) -> Option<String> {
+        let mut net: std::collections::BTreeMap<(&str, usize), (Material, f32)> = std::collections::BTreeMap::new();
+        for (player, m, kg) in done.flat_map(|d| &d.inventory) {
+            net.entry((player, *m as usize)).or_insert((*m, 0.0)).1 += if redo { *kg } else { -*kg };
+        }
+        net.into_iter().filter(|(_, (_, kg))| *kg < 0.0).find_map(|((player, _), (m, kg))| {
+            self.inventory(player).take(m, -kg).err().map(|_| format!("the pack no longer holds the {} of {} that would take", crate::cut::format_mass(-kg), m.name()))
+        })
+    }
+
     /// Takes the element `id` at `at` out of the world for `who`, if they may: kept for undo.
     pub(super) fn take_away(&mut self, who: &str, id: u32, at: [f32; 3]) -> std::result::Result<(), String> {
         self.may_take_away(who, id, at)?;
@@ -1841,6 +1907,9 @@ impl World {
             if let Some(why) = self.undo_refused_by(g, &player, &group, None) {
                 return Outcome::Denied(why);
             }
+        }
+        if let Some(why) = self.pack_lacks(group.iter().map(|&g| &*self.history.undo[g]), false) {
+            return Outcome::Denied(why);
         }
         let (undone, refused, said) = self.undo_group(group, body);
         if !undone.is_empty() {
@@ -2117,7 +2186,8 @@ impl World {
             return Outcome::Denied(why);
         }
         let excavation = done.action.excavates();
-        let refused = self.redo_refused(&author, body.size, &done.action).or_else(|| {
+        let short = self.pack_lacks(std::iter::once(&*done).chain(self.history.redo[&author].iter().rev().take_while(|d| d.continues).map(|d| &**d)), true);
+        let refused = short.or_else(|| self.redo_refused(&author, body.size, &done.action)).or_else(|| {
             let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
             std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
         });
