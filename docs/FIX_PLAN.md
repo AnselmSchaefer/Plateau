@@ -5,7 +5,7 @@ fixed, and what "done" means. One session per group, one after another: many of 
 
 The first round (groups 0 to 7) is done. **What is to be done now is the second round, groups 8 to 13: at the end of this file.**
 
-**To start a session:** "Do group 8 of `docs/FIX_PLAN.md`."
+**To start a session:** "Do group 9 of `docs/FIX_PLAN.md`."
 
 ## Order
 
@@ -119,13 +119,16 @@ Written 2026-12-30, at the end of the user's second round of testing, for a sess
 | Group | What | Findings | State |
 |---|---|---|---|
 | 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | done 2026-12-30, and tried by the user the same day: good, but for G76 (group 10) |
-| 9 | Sawing | G72, G75 | open |
+| 9 | Sawing | G72, G75 | done 2026-12-31 |
+| then | Milestone I5 of the island plan, built anew on `island-i5-anew`: [what it is](ISLAND_ECOSYSTEM.md) | none | built 2026-12-31, to be tried by hand |
 | 10 | Water and what floats | G77, G73, G69, G78, G79, G71, G76, G82, G81, G89, G94 | open |
 | 11 | People, and what moves by them | G85, G80, G93, G105, G106 (G70 done 2026-12-30) | open |
 | 12 | How ground and plants look | G102, G97, G98, G84, G74 | open |
 | 13 | Saving, names and messages | G100, G86, G99, G104, G103, G101 | open |
 
-- **8 and 9 first** (proposed to the user, who did not object): the most noticeable in play, and the standards for categories (I5) build on them.
+- **8 and 9 first** (proposed to the user, who did not object): the most noticeable in play, and the standards for categories (idea I5) build on them.
+- **Milestone I5 between 9 and 10** (agreed with the user, 2026-12-30): it is built and drifts away from `main`, and 10, 11 and 13 will likely change much of the same code. (Since then the user set that
+  branch aside and had it built anew.) What comes after group 13 is in `ISLAND_PLAN.md`, "Where it stands and what comes next".
 - **What likely shares a cause:** G96, G90 and G83 (`falls.rs` takes what touches one steep face for wedged); G91, G92, G88 and G87 (what is *placed* is not asked for room and
   footing as what is *carried* is); G72 and G75 (`limb.rs`); G71 and G76 (what gives way on the water). To be made sure of, not taken for granted.
 - **G74 weighs least:** it is about the brush `B`, which goes from players (I4). G102 stays worth it: the steps of a design carve with the same code.
@@ -172,10 +175,13 @@ Not run in the test: the whole test suite. Run it once on the branch before the 
   then `Tab` to an oak (its own size); a bench sawn in two (3.2); the oak with deck, rope and house felled from several sides (8.4), its bough sawn off, the deck untied with `Shift+3`; the copter flown into the wall's top and left
   there (4.12), and turned over beside it (its rotors go into the grass); the strider on its back; the lantern laid on the shelf (5.8) and on a slope: its head lies beside the arm's end; the middle oak of the trial cut (7.7). The deck of `fix 8` is of before: the grown oak with a new one is `fix g8-oak`, a strider and a
   copter on their backs `fix g8-tip` (`target/hand-fixes/scenes-g8.rs` makes both).
+- **9:** three boughs of one oak sawn off, one after the other, each looked at as it comes down (its own leaves, once) and the crown after it (no other tuft gone or doubled); then each stub with `K`, once from the
+  side and once at the pale face of the cut (the stub comes off at the trunk, the crown stays); a stub so short that nothing would come off (it says so); a willow's bough and its stub; a stump, aimed at from above (it is still sawn
+  through); a bench and a plane sawn several times, the pieces picked up (they weigh together what the whole did).
 
 ## Afterwards
 
-To be talked about with the user before anything of it is planned or built; all in `HAND_FINDINGS.md`, "Ideas and questions from the test":
+To be talked about with the user before anything of it is planned or built; all in `HAND_FINDINGS.md`, "Ideas and questions from the test" (these I3 to I5 are ideas, not the milestones of `ISLAND_PLAN.md`):
 
 - **I4:** `B` goes from players, `K` stays; digging by an outline, done by the AI.
 - **I3:** an AI that tidies up what looks untidy.

@@ -155,8 +155,8 @@ impl World {
     }
 
     /// The element `id` asked at points of its solid surface, where it is now.
-    fn element_asked(&self, id: u32) -> Option<Asked> {
-        let pl = self.find(id)?;
+    fn element_asked(&mut self, id: u32) -> Option<Asked> {
+        let pl = self.find(id)?.clone();
         let mut points = Vec::new();
         let solids = self.scene.solids_of(id);
         if solids.is_empty() {
@@ -165,8 +165,12 @@ impl World {
             let tf = pl.transform();
             for inst in scene.instances.iter().filter(|i| i.solid) {
                 let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
-                let world = tf.transform_instance(*inst);
-                points.extend(mesh.vertices.iter().map(|v| crate::scene::instance_local_to_world(v.pos, &world)));
+                // (Not where it is carved away: a bough sawn off has the whole tree's scene.)
+                let there = |p: &[f32; 3]| pl.local_edits.iter().fold(crate::Answer::new(0.0, crate::Material::Wood), |a, e| e.apply(*p, a)).distance <= 0.0;
+                points.extend(mesh.vertices.iter().map(|v| crate::scene::instance_local_to_world(v.pos, inst)).filter(there).map(|p| tf.local_to_world_point(p)));
+            }
+            if points.is_empty() {
+                points = self.cells_of(id)?.world(tf);
             }
         } else {
             for l in solids {

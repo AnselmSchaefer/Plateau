@@ -1279,7 +1279,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Seen again:** 2026-12-29 in session 4, in the car and in the rowboat (`1798534390.png`, `1798534291.png`). See G76, which wants the same rule.
 - **Decided by the user (2026-12-30):** they give way: a pad drifts aside as a boat comes, and still carries a tiny. A general rule for what floats on water, not one for this garden's pads. With G76.
 
-### G72. The second bough sawn off a tree takes a copy of another bough's leaves with it — open (second round)
+### G72. The second bough sawn off a tree takes a copy of another bough's leaves with it — fixed 2026-12-31
 
 - **Step:** 2.2. **Seen:** 2026-12-28 by the user, pictures `1798483081.png`, `1798483114.png`; `target/hand/fix2.jsonl`, cuts at seq 5861,
   7449, 8500 and 10618: each the second bough of its tree, each time two tufts come down. The first bough (4347, 10192) is right every time.
@@ -1296,6 +1296,15 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** what comes off keeps only what is within what was looked at, however large the whole is said to be; and bounds that hold all
   the solid. A test over every element: after any row of cuts each part (leaf, strand) is in one piece only, and the pieces weigh no more
   than the whole.
+- **Asked of every element** (rows of up to five cuts, the old engine): it was not the oak's alone. 598 things wrong: 406 times wood outside the bounds its piece said it had, 71 times wood in two pieces,
+  45 times a part twice, 69 times a weight that did not add up (a plane's pieces weighed 390 kg, the plane 164).
+- **Fixed, four causes:** (1) a carved thing's bounds hold all that is left of its surface, not only the cells counted in it (`reached_by_surface`, `engine/src/cut.rs`). (2) The boxes each of two pieces leaves
+  to the other fit together exactly: every cell with any wood in it is given to one of the two (`Grid::share_out`), and the boxes end at the cells' faces (`mask_boxes`, `engine/src/support.rs`; `limb.rs`). They
+  used to be a third of a cell larger, and what no cell saw stayed with both. The same for what comes apart by a carve. (3) A piece is weighed part by part, each plank or bough counted by itself (`MeshSdf::left_by`), so
+  pieces weigh together what the whole did. (4) A twig's end the cells see apart from its crown goes with what it is nearest to (`parting`, `engine/src/live/falls.rs`). Besides: what is asked whether it would be
+  buried is asked only where there still is wood; a bough sawn off counted the whole tree's (`live::buried`).
+- **Tests:** `engine/tests/sawing.rs`: every element, each bit of it in one piece only after any row of cuts, within its bounds, and the weights add up; an oak's second bough comes down with its own leaves.
+  In the replay of `fix2-2.jsonl` the second bough brings its own tuft alone; so do the four of `fix2.jsonl`.
 
 ### G73. A forked trunk sinks to the bottom, a plain piece lies on the water nearly dry — open (second round)
 
@@ -1330,7 +1339,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** `Grass` is among what a saw cuts (`fibrous`, `engine/src/physics.rs`), and the top of a lawn is that same `Grass`.
 - **Fix wanted:** in the ground (the SDF layer) the saw takes wood and leaves only; what grows as a thing of its own it cuts as before.
 
-### G75. `K` at the stub of a bough already sawn off saws the whole tree through — open, confirmed 2026-12-29 (second round)
+### G75. `K` at the stub of a bough already sawn off saws the whole tree through — fixed 2026-12-31
 
 - **Step:** beside 2.2. **Seen:** in the recording only, `target/hand/fix2.jsonl`, seq 5042 and 5391, both undone at once: aimed at the stub left by the first
   bough (0.30 and 0.41 m from the middle of the trunk, 3.1 and 3.2 m up), the whole crown came off (186 and 175 kg).
@@ -1339,6 +1348,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   of the two stubs was sawn at five places, 5 to 30 cm in from its cut end. All ten times the tree was sawn through at that height, and the whole crown (82 to
   174 kg) came off.
 - **Fix wanted:** aimed at a stub, the stub comes off, or it says that too little would.
+- **Fixed:** what ends sooner than a limb would, and is borne by something thicker, is the stub of one: it is cut where it leaves what bears it, or a little farther out if that does not come off by itself (`section`,
+  `goes_on`, `engine/src/limb.rs`). Aimed at the face of the cut or at an edge it is found too. If nothing would come off it says "too little would come off — aim nearer the stem", and the whole is not sawn
+  through. A stump on its roots is no stub, for it is much beside what bears it: it is sawn as before. So is a bough that lies on the piece sawn off it (that took it for what holds it up).
+  With it, a bough aimed at in its last stretch comes off at its fork.
+- **Tests:** `the_stub_of_a_limb_comes_off_as_the_limb_did`, `engine/tests/sawing.rs`, over every element. In the replay of `fix2-2.jsonl` nine of the ten aims take the
+  stub off (2.8 to 6 kg) and the crown stays; the tenth, 22 cm from the trunk's middle, is at the trunk itself and saws it through. Seq 5042 and 5391 of `fix2.jsonl` take the stub (3.3 and 4.1 kg). Two of the nine
+  stubs lie still on their own sawn face, which is flat enough to lie on, till they are picked up.
 
 ### G76. Lily pads carry a person, and do not give way to one — open (second round)
 
@@ -1927,6 +1943,8 @@ is as it was, and the step says so.
 
 ## Ideas and questions from the test
 
+The numbers I1 to I5 here are ideas, not the milestones I1 to I5 of `ISLAND_PLAN.md`.
+
 - **I1, plants that clone themselves (2026-12-24, at 4.1):** a strawberry sends out runners, each roots as a
   new plant, and one clone could cover the whole floor. Read in `island-i5` (not merged), not tried:
   - Bounded: 24 living of one family, 32 m at most from its first, 48 seeded things on a tile, half the
@@ -1962,6 +1980,8 @@ is as it was, and the step says so.
     it is approved. Not to be done during the test.
   - **Digging stays possible, but otherwise (the user's idea, to be discussed after the test):** not with a few geometric shapes, which can leave soil hanging.
     Perhaps a tool with which the player **outlines** the dig, and the AI is responsible for the digging itself. The same for caves and tunnels.
+  - **Decided by the user (2026-12-30):** the held shovel of the island plan's milestone I5 digs only for the steps of a design, never freely. Digging by an outline comes
+    after the fixes and before the shared Gallery (`ISLAND_PLAN.md`, "Where it stands and what comes next").
   - **To be asked then:** how one outlines a cave or a tunnel, which has no outline on the ground (its mouth, its way, its end?); whether every dig needs the
     AI, or the engine works out a plain pit from its outline and depth; the check that no ground is left hanging, which either needs; what a tiny
     outlines at its size; whether the workshop mode (`U`) keeps `B`.

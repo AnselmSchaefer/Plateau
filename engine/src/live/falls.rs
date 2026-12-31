@@ -54,7 +54,7 @@ use crate::compose::{Composed, ComposedLog, PlacedElement, PlacementTransform, S
 use crate::cut::{ClipPlane, local_edit_to_world, world_edit_to_local};
 use crate::edit::{Edit, EditLog, Op};
 use crate::graph::{Data, Graph, Kind, Node, Relation};
-use crate::limb::Limb;
+use crate::limb::{Found, Limb};
 use crate::support::{self, CELLS, Grid, SECTION_GRIP};
 use crate::water::WaterLog;
 use crate::{LARGEST, Region, SMALLEST, math};
@@ -240,7 +240,7 @@ const TIED_POINTS: usize = 256;
 const BODY_POINTS: usize = 1536;
 
 impl Cells {
-    fn world(&self, tf: PlacementTransform) -> Vec<[f32; 3]> {
+    pub(super) fn world(&self, tf: PlacementTransform) -> Vec<[f32; 3]> {
         self.centres.iter().map(|&c| tf.local_to_world_point(c)).collect()
     }
 
@@ -704,11 +704,11 @@ impl World {
     /// narrowest, which is `whole`, the cut across its longest side. Why not, if so little would come
     /// off that it is no thing.
     pub(super) fn limb_at(&mut self, id: u32, hit: [f32; 3], whole: ClipPlane, stamp: f32) -> Result<Option<Limb>, String> {
-        let Some((limb, comes)) = self.limb_and_cells(id, hit, whole, stamp) else { return Ok(None) };
-        if comes == 0 { Err("too little would come off — aim nearer the stem".into()) } else { Ok(Some(limb)) }
+        self.limb_found(id, hit, whole, stamp).transpose()
     }
 
-    fn limb_and_cells(&mut self, id: u32, hit: [f32; 3], whole: ClipPlane, stamp: f32) -> Option<(Limb, usize)> {
+    fn limb_found(&mut self, id: u32, hit: [f32; 3], whole: ClipPlane, stamp: f32) -> Option<Result<Limb, String>> {
+        const TOO_LITTLE: &str = "too little would come off — aim nearer the stem";
         let _span = tracing::info_span!("limb_at").entered();
         let pl = self.find(id)?.clone();
         let phys = self.physics_of(id)?;
@@ -720,11 +720,22 @@ impl World {
         };
         let long = (0..3).map(|a| phys.local_hi[a] - phys.local_lo[a]).fold(0.0, f32::most);
         let hit = if ask(&[hit])[0] > 0.02 * long { self.runtime.local_scene_of(id)?.fastened_nearest(hit)? } else { hit };
-        let limb = crate::limb::limb(ask, phys.local_lo, phys.local_hi, hit, stamp)?;
+        // All there may be of it, however small what is left of it: `phys` says that of what it counted.
+        let all = self.sdf_bounds_of(&at_home).map_or((phys.local_lo, phys.local_hi), |b| (b.lo, b.hi));
+        let limb = match crate::limb::limb(ask, long, all, hit, whole, stamp)? {
+            Found::Limb(limb) => limb,
+            Found::Stub => return Some(Err(TOO_LITTLE.into())),
+        };
         // Is it all, or nearly all, that the cut across the whole would take off on its side, and that
         // cut across it too, then it is no limb of it but its stem. Nor is what holds it up one.
+        // (What is rooted its roots hold up, and no bough of it that lies on something, as on the piece
+        // sawn off it before.)
         let cells = self.cells_of(id)?;
-        let anchored = self.anchored(id, &cells, pl.transform());
+        let mut holders = self.holders_of(id);
+        if holders.contains(&Node::Terrain) {
+            holders = vec![Node::Terrain];
+        }
+        let anchored = self.anchored_by(id, &holders, &cells, pl.transform());
         let side = |n: [f32; 3], offset: f32, p: [f32; 3]| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] > offset;
         let lean = (0..3).map(|a| limb.plane.normal[a] * whole.normal[a]).sum::<f32>();
         let (mut comes, mut held, mut beyond) = (0usize, false, 0usize);
@@ -736,14 +747,16 @@ impl World {
             beyond += usize::from(side(whole.normal, whole.offset, p) == (lean > 0.0));
         }
         let stem = lean.abs() > 0.8 && comes as f32 > 0.7 * beyond as f32;
-        (!stem && !held && comes as f32 <= 0.45 * cells.centres.len() as f32).then_some((limb, comes))
+        // What is left of a limb is little beside what bears it: a stump on its roots is not.
+        let most = if limb.stub { 0.2 } else { 0.45 };
+        (!stem && !held && comes as f32 <= most * cells.centres.len() as f32).then(|| if comes == 0 { Err(TOO_LITTLE.into()) } else { Ok(limb) })
     }
 
     /// The element `id` made into cells, in its own frame: kept while it (wherever it stands) and the
     /// carves that reach it are as they were, so a piece tipping or carried over is not made again
     /// at every place it passes (played by hand 2026-11-28: a cut's settling made its pieces' cells
     /// again some twenty times, and every terrain stroke anywhere made all of them again).
-    fn cells_of(&mut self, id: u32) -> Option<Arc<Cells>> {
+    pub(super) fn cells_of(&mut self, id: u32) -> Option<Arc<Cells>> {
         let _span = tracing::info_span!("cells_of").entered();
         let pl = self.find(id)?.clone();
         let (solid, at_home, carves) = self.own_solid(&pl)?;
@@ -875,13 +888,18 @@ impl World {
 
     /// Which of the element `id`'s solid cells touch what holds it up (within a cell).
     fn anchored(&mut self, id: u32, cells: &Cells, tf: PlacementTransform) -> Vec<bool> {
+        let holders = self.holders_of(id);
+        self.anchored_by(id, &holders, cells, tf)
+    }
+
+    fn anchored_by(&mut self, id: u32, holders: &[Node], cells: &Cells, tf: PlacementTransform) -> Vec<bool> {
         let _span = tracing::info_span!("anchored").entered();
         let world = cells.world(tf);
         let cell_w = cells.grid.cell * tf.scale;
         let size = self.physics_of(id).map_or(1.0, |p| p.world_span).clamp(SMALLEST, LARGEST);
         let mut anchored = vec![false; world.len()];
-        for holder in self.holders_of(id) {
-            for (a, d) in anchored.iter_mut().zip(self.node_distances(&holder, &world, size, 4.0 * cell_w)) {
+        for holder in holders {
+            for (a, d) in anchored.iter_mut().zip(self.node_distances(holder, &world, size, 4.0 * cell_w)) {
                 *a |= d <= cell_w;
             }
         }
@@ -1128,8 +1146,8 @@ impl World {
     }
 
     /// Which of the parts `labels` (1 to `n`) of `cells` come away, `anchored` those cells that touch
-    /// what holds the element up.
-    fn coming_away(cells: &Cells, labels: &[u32], n: u32, anchored: &[bool]) -> Vec<u32> {
+    /// what holds the element up; and which are only crumbs, a few cells that nothing holds.
+    fn coming_away(cells: &Cells, labels: &[u32], n: u32, anchored: &[bool]) -> (Vec<u32>, Vec<u32>) {
         let mut sizes = vec![0usize; n as usize + 1];
         let mut held = vec![false; n as usize + 1];
         for (&i, &a) in cells.solid.iter().zip(anchored) {
@@ -1141,9 +1159,8 @@ impl World {
         let any_held = held.iter().any(|&h| h);
         let kept = (1..=n).max_by_key(|&l| (sizes[l as usize], std::cmp::Reverse(l))).unwrap_or(1);
         let stays = |l: u32| if any_held { held[l as usize] } else { l == kept };
-        // Crumbs (a few cells) stay with it.
         let dust = (cells.solid.len() / 100).max(3);
-        (1..=n).filter(|&l| !stays(l) && sizes[l as usize] >= dust).collect()
+        (1..=n).filter(|&l| !stays(l) && sizes[l as usize] > 0).partition(|&l| sizes[l as usize] >= dust)
     }
 
     /// How a part of the element `id` no longer joined to what holds it up comes away: along a
@@ -1161,7 +1178,7 @@ impl World {
             return None;
         }
         let anchored = self.anchored(id, &cells, tf);
-        let mut loose = Self::coming_away(&cells, &labels, n, &anchored);
+        let (mut loose, _) = Self::coming_away(&cells, &labels, n, &anchored);
         if !loose.is_empty() {
             // Seen apart: is it, or is the wood between only thinner than the cells?
             let pl = self.find(id)?.clone();
@@ -1171,14 +1188,31 @@ impl World {
                 let world: Vec<[f32; 3]> = pts.iter().map(|&p| home.local_to_world_point(p)).collect();
                 solid.distances(&world).into_iter().map(|d| d / home.scale).collect()
             });
-            loose = Self::coming_away(&cells, &labels, n, &anchored);
+            let crumbs;
+            (loose, crumbs) = Self::coming_away(&cells, &labels, n, &anchored);
+            // A crumb goes with the part it is nearest to, as a twig's end the cells see apart from its
+            // crown: with what stays, it was in the way of the plane between the two.
+            let was = labels.clone();
+            let of_parts: Vec<u32> = was.iter().map(|l| if crumbs.contains(l) { 0 } else { *l }).collect();
+            for i in (0..was.len()).filter(|&i| crumbs.contains(&was[i])) {
+                labels[i] = cells.grid.part_at(&of_parts, cells.grid.centre(i));
+            }
         }
         let up = tf.world_to_local_dir([0.0, 1.0, 0.0]);
         if let Some(plane) = loose.iter().find_map(|&l| support::separating_plane(&cells.grid, &labels, l, up)) {
             return Some(Parting::Plane(plane));
         }
         // No single plane separates them (interlocking or ring-cut): fall back to a box-carve mask.
+        // (Every bit of its wood given to one of its parts first: what no cell saw stayed with both.)
         let stamp = cells.grid.cell.most(1e-4);
+        let pl = self.find(id)?.clone();
+        let (solid, at_home, _) = self.own_solid(&pl)?;
+        let home = at_home.transform();
+        let (near, _) = cells.grid.nearness(1.0, &mut |pts| {
+            let world: Vec<[f32; 3]> = pts.iter().map(|&p| home.local_to_world_point(p)).collect();
+            solid.distances(&world).into_iter().map(|d| d / home.scale).collect()
+        });
+        cells.grid.share_out(&mut labels, &near);
         loose.into_iter().find_map(|l| {
             let for_rest = support::mask_boxes(&cells.grid, &labels, |x| x == l, stamp)?;
             let for_part = support::mask_boxes(&cells.grid, &labels, |x| x != l, stamp)?;
